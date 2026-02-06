@@ -39,9 +39,9 @@ class PandasModel(QAbstractTableModel):
             return str(self._df.index[section])
 
     def setDataFrame(self, df):
-        self.layoutAboutToBeChanged.emit()
+        self.beginResetModel()
         self._df = df.copy()
-        self.layoutChanged.emit()
+        self.endResetModel()
 
 class ExcelReader:
     def __init__(self, file_path=None):
@@ -571,9 +571,6 @@ class MainController:
         # 取得結果を Retrieval タブ下のテーブルに表示
         if rows:
             try:
-                # Block signals during large update
-                self.view.model_retrieval.blockSignals(True)
-                
                 df_rows = pd.DataFrame(rows)
                 if getattr(self, "_last_fields", None):
                     cols = [c for c in self._last_fields if c in df_rows.columns]
@@ -581,13 +578,8 @@ class MainController:
                 else:
                     df_show = df_rows
                 self.view.model_retrieval.setDataFrame(df_show)
-                
-                # Unblock signals
-                self.view.model_retrieval.blockSignals(False)
-                
                 self.view.info_label.setText(f"取得完了: {len(df_show)} レコードを Retrieval タブに表示しました。")
-            except Exception as e:
-                self.view.model_retrieval.blockSignals(False)
+            except Exception:
                 self.view.info_label.setText(f"取得完了: {len(rows)} レコード（JSON）")
         else:
             self.view.model_retrieval.setDataFrame(pd.DataFrame())
