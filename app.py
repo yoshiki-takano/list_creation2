@@ -195,11 +195,13 @@ class MainView(QWidget):
         self.cb_abstract_en = QCheckBox("抄録(オリジナル)")
         self.cb_abstract_dwpi = QCheckBox("抄録(DWPI)")
         self.cb_dsi = QCheckBox("DSI")
+        self.cb_dwpi_title = QCheckBox("DWPIタイトル")
         layout3.addWidget(self.cb_claim1)
         layout3.addWidget(self.cb_ind_claims)
         layout3.addWidget(self.cb_abstract_en)
         layout3.addWidget(self.cb_abstract_dwpi)
         layout3.addWidget(self.cb_dsi)
+        layout3.addWidget(self.cb_dwpi_title)
 
         # 横並びに追加
         top_layout.addLayout(left_layout)  # 左側（rb_group1 + rb_group2）
@@ -207,6 +209,14 @@ class MainView(QWidget):
 
         # 上段をメインレイアウトに追加
         r_layout.addLayout(top_layout)
+
+        # スクリーナ優先チェックボックスグループ
+        screener_group = QGroupBox("データ取得方式")
+        screener_layout = QVBoxLayout(screener_group)
+        self.cb_screener_first = QCheckBox("スクリーナ優先（読み込み済みデータを優先使用）")
+        self.cb_screener_first.setChecked(False)
+        screener_layout.addWidget(self.cb_screener_first)
+        r_layout.addWidget(screener_group)
 
         # Retrieve button
         self.retrieval_button = QPushButton("Retrieve")
@@ -254,7 +264,9 @@ class MainView(QWidget):
             "abstract_en": self.cb_abstract_en.isChecked(),
             "abstract_dwpi": self.cb_abstract_dwpi.isChecked(),
             "dsi": self.cb_dsi.isChecked(),
+            "dwpi_title": self.cb_dwpi_title.isChecked(),
             "output": output,
+            "screener_first": self.cb_screener_first.isChecked(),
         }
 
     def update_ui(self, df: pd.DataFrame, filtered: pd.DataFrame = None, header_row=None, missing_cols=None):
@@ -480,7 +492,8 @@ class MainController:
         Retrieve ボタン押下時。Relevant タブに表示されている（抽出済み）データの
         公報番号列を取得して API を呼ぶ。APIキーは環境変数 IP_DATA_API を使い、
         なければ入力ダイアログで取得して環境変数に保存するか一時使用する。
-        結果は info_label に要約表示し、もし JSON 配列が返れば All Data タブに表示する。
+        結果は info_label に要約表示し、もし JSON 配列が返れば Retrieval タブに表示する。
+        「スクリーナ優先」がONの場合、読み込み済みデータから該当列を優先的に使用する。
         """
         # 現在の relevant データフレームを取得
         df = getattr(self.view.model_relevant, "_df", None)
@@ -488,8 +501,12 @@ class MainController:
             self.view.show_error("Relevant タブにデータがありません。まずファイルを読み込み、relevant を抽出してください。")
             return
 
+        # 取得オプションを確認
+        options = self.view.get_retrieval_options()
+        screener_first = options.get("screener_first", False)
+
         # 公報番号列候補
-        pubcols = ["公報番号", "PUBLICATION_NUMBER", "PUBLICATION NR", "PUBLIC_NR"]
+        pubcols = ["公報番号", "PUBLICATION_NUMBER", "PUBLICATION NUMBER", "PUBLIC_NR"]
         pubcol = next((c for c in df.columns if c in pubcols), None)
         if pubcol is None:
             self.view.show_error("公報番号列が見つかりません。Relevant データに '公報番号' 列が必要です。")
@@ -498,6 +515,128 @@ class MainController:
         pub_numbers = [str(v).strip() for v in df[pubcol].dropna().astype(str).unique().tolist()]
         if not pub_numbers:
             self.view.show_error("公報番号が見つかりません。")
+            return
+
+        # スクリーナ優先の場合、読み込み済みデータを優先し、無い項目はAPIで補う
+        if screener_first:
+            standard_checkboxes = getattr(self.view, 'standard_checkboxes', {})
+            selected_keys = [key for key, cb in standard_checkboxes.items() if cb.isChecked()]
+
+            # マッピング: 標準キー -> ローカルの列名（存在すれば使用）または生成関数
+            field_mapping = {
+                "country_code": lambda pubs: pd.Series([p[:2] for p in pubs], index=pubs),
+                "family_id": "DWPI アクセッション番号",
+                "publication_id": pubcol,
+                "pub_no": "公開番号",
+                "reg_no": "登録番号",
+                "app_no": "出願番号",
+                "app_date": "出願日",
+                "applicant": "譲受人/出願人",
+                "title_en": "タイトル (英語)",
+                "patent_class": "特許分類",
+                "priority_info": "優先権情報",
+                "valid_family_5offices": "五庁有効ファミリ",
+                "invalid_family_5offices": "五庁失効ファミリ",
+                "other_family": "その他ファミリ",
+                "pdf": "PDFリンク",
+                "legal_status": "法的状況",
+            }
+
+            # 行ベースで最初の行を使って pubcol をキーにしたローカル辞書を作る
+            local_by_pub = df.drop_duplicates(subset=pubcol).set_index(pubcol)
+            pubs = [str(p).strip() for p in pub_numbers]
+            left = pd.DataFrame(index=pubs)
+
+            # collect which API fields are needed
+            api_field_map = {
+                "family_id": "DWPI_ACCESSION_NUMBER",
+                "publication_id": "PUBLICATION_NUMBER",
+                "app_no": "APPLICATION_NUMBER",
+                "app_date": "APPLICATION_DATE",
+                "title_en": "DWPI_TITLE",
+                "patent_class": "CPC_CURRENT",
+                "pdf": "PDF",
+                "priority_info": "PRIORITY_INFORMATION",
+                "valid_family_5offices": "DWPI_FAMILY_MEMBER",
+                "other_family": "DWPI_FAMILY_MEMBER",
+                "reg_no": "REGISTRATION_NUMBER",
+                "pub_no": "PUBLICATION_NUMBER",
+                "applicant": "DWPI_ASSIGNEE_NAME",
+            }
+
+            needed_api_fields = set()
+            # fill left with local data where present
+            for key in selected_keys:
+                mapping = field_mapping.get(key)
+                if callable(mapping):
+                    left[key] = mapping(pubs)
+                else:
+                    colname = mapping
+                    if colname in local_by_pub.columns:
+                        left[key] = local_by_pub[colname].reindex(pubs)
+                    else:
+                        # request from API if mapping to an API field exists
+                        af = api_field_map.get(key)
+                        if af:
+                            needed_api_fields.add(af)
+
+            # オプション項目: DSI と 抄録等
+            force_api = []
+            if options.get("dsi"):
+                # ユーザ指定: DSIはAPIから取得する（常に取得）
+                needed_api_fields.add("DSI_STRENGTH_INDEX")
+                force_api.append("DSI")
+            if options.get("dwpi_title"):
+                needed_api_fields.add("DWPI_TITLE")
+                force_api.append("title_en")
+            if options.get("abstract_dwpi") and "抄録(DWPI)" in local_by_pub.columns:
+                left["抄録(DWPI)"] = local_by_pub["抄録(DWPI)"].reindex(pubs)
+            if options.get("abstract_en") and "抄録(オリジナル)" in local_by_pub.columns:
+                left["抄録(オリジナル)"] = local_by_pub["抄録(オリジナル)"].reindex(pubs)
+
+            # always include publication id for merging
+            needed_api_fields.add("PUBLICATION_NUMBER")
+
+            # if no API fields needed, just show left (ローカル優先)
+            if not needed_api_fields:
+                # rename title column if present
+                if "title_en" in left.columns:
+                    left = left.rename(columns={"title_en": "タイトル (英語)"})
+                final = left.reset_index().rename(columns={left.index.name or "index": pubcol})
+                self.view.model_retrieval.setDataFrame(final)
+                self.view.info_label.setText(f"スクリーナ優先: {len(final)} レコードを表示しました（ローカルのみ）。")
+                self.view.retrieval_button.setEnabled(True)
+                return
+
+            # 取得が必要なAPIフィールドがある -> API呼び出ししてマージ
+            self._merge_left_df = left
+            self._force_api_cols = force_api
+            fields = list(needed_api_fields)
+            self._last_fields = fields
+            api_key = os.environ.get("IP_DATA_API", "").strip()
+            if not api_key:
+                from PySide6.QtWidgets import QInputDialog, QMessageBox
+                key, ok = QInputDialog.getText(self.view, "APIキー入力", "Clarivate API Key (IP_DATA_API):")
+                if not ok or not key.strip():
+                    QMessageBox.warning(self.view, "APIキー未指定", "APIキーが指定されていないため処理を中止します。")
+                    return
+                api_key = key.strip()
+                save = QMessageBox.question(self.view, "保存確認", "入力された API キーを環境変数 IP_DATA_API に保存しますか？\n(Windows の setx を利用)", QMessageBox.Yes | QMessageBox.No)
+                if save == QMessageBox.Yes:
+                    try:
+                        import subprocess
+                        subprocess.run(["setx", "IP_DATA_API", api_key], check=True, shell=False)
+                        os.environ["IP_DATA_API"] = api_key
+                        self.view.info_label.setText("APIキーを環境変数に保存しました。")
+                    except Exception:
+                        self.view.info_label.setText("APIキーは保存されませんでしたが、取得は行います。")
+
+            # launch worker and use merge callback
+            self.view.retrieval_button.setEnabled(False)
+            self.view.info_label.setText(f"API 呼び出し中... {len(pubs)} 公報番号を送信します（ローカルデータとマージします）")
+            self._api_worker = ApiWorker(api_key=api_key, pub_numbers=pubs, limit=len(pubs), fields=fields, parent=self.view)
+            self._api_worker.finished.connect(self._on_api_finished_merge)
+            self._api_worker.start()
             return
 
         # APIキーを取得（環境変数または入力）
@@ -545,6 +684,124 @@ class MainController:
         self._api_worker = ApiWorker(api_key=api_key, pub_numbers=pub_numbers, limit=len(pub_numbers), fields=fields, parent=self.view)
         self._api_worker.finished.connect(self._on_api_finished)
         self._api_worker.start()
+
+    def _on_api_finished_merge(self, js, err):
+        """API 結果をローカルの読み込みデータとマージして Retrieval 表示用に整形する"""
+        # re-enable UI
+        self.view.retrieval_button.setEnabled(True)
+        if err:
+            self.view.show_error(f"API エラー: {err}")
+            self._api_worker = None
+            return
+
+        rows = []
+        if isinstance(js, dict):
+            for key in ("RESULTS", "results", "data", "records", "result"):
+                if key in js and isinstance(js[key], list):
+                    rows = js[key]
+                    break
+            if not rows:
+                for k, v in js.items():
+                    if isinstance(v, list) and v and isinstance(v[0], dict):
+                        rows = v
+                        break
+        elif isinstance(js, list):
+            rows = js
+
+        # API からのデータを DataFrame に変換
+        if not rows:
+            self.view.info_label.setText("取得完了（APIは結果を返しませんでした）。")
+            self._api_worker = None
+            return
+
+        try:
+            df_api = pd.DataFrame(rows)
+        except Exception:
+            self.view.info_label.setText(f"取得完了: {len(rows)} レコード（JSON）")
+            self._api_worker = None
+            return
+
+        # normalize pub id in api
+        pub_field = next((f for f in ("PUBLICATION_NUMBER", "publication_number", "publication_number") if f in df_api.columns), None)
+        if not pub_field:
+            # try case-insensitive search
+            for c in df_api.columns:
+                if str(c).strip().upper() == "PUBLICATION_NUMBER":
+                    pub_field = c
+                    break
+
+        if pub_field is None:
+            # cannot merge without pub id; just show API rows
+            self.view.model_retrieval.setDataFrame(df_api)
+            self.view.info_label.setText(f"取得完了: {len(df_api)} レコードを表示しました（公開番号でのマージ不可）。")
+            self._api_worker = None
+            return
+
+        # prepare API df indexed by publication number (string)
+        df_api[pub_field] = df_api[pub_field].astype(str).str.strip()
+        df_api = df_api.set_index(pub_field)
+
+        # left side data prepared earlier
+        left = getattr(self, "_merge_left_df", None)
+        if left is None:
+            # nothing to merge, show API
+            self.view.model_retrieval.setDataFrame(df_api.reset_index())
+            self.view.info_label.setText(f"取得完了: {len(df_api)} レコード（マージ対象なし）。")
+            self._api_worker = None
+            return
+
+        # map API fields to result column keys
+        api_to_key = {
+            "DWPI_ACCESSION_NUMBER": "family_id",
+            "PUBLICATION_NUMBER": "publication_id",
+            "APPLICATION_NUMBER": "app_no",
+            "APPLICATION_DATE": "app_date",
+            "DWPI_TITLE": "title_en",
+            "CPC_CURRENT": "patent_class",
+            "DSI_STRENGTH_INDEX": "DSI",
+            "DWPI_ASSIGNEE_NAME": "applicant",
+            "DWPI_FAMILY_MEMBER": "DWPI_FAMILY_MEMBER",
+        }
+
+        # build api_reduced with keys as columns
+        api_reduced = pd.DataFrame(index=df_api.index)
+        for af, key in api_to_key.items():
+            if af in df_api.columns:
+                api_reduced[key] = df_api[af]
+
+        # combine: prefer local values (left) unless force_api_cols
+        force_api_cols = getattr(self, "_force_api_cols", [])
+        final = left.copy()
+        # ensure final index is publication numbers
+        final.index = final.index.map(str)
+
+        for col in api_reduced.columns:
+            if col not in final.columns:
+                final[col] = api_reduced[col].reindex(final.index)
+            else:
+                if col in force_api_cols:
+                    final[col] = api_reduced[col].reindex(final.index)
+                else:
+                    # keep existing local values where present, fill missing from API
+                    final[col] = final[col].where(final[col].notna(), api_reduced[col].reindex(final.index))
+
+        # if API contains DWPI_TITLE and user wanted it, ensure column name is friendly
+        if "title_en" in final.columns:
+            final = final.rename(columns={"title_en": "タイトル (英語)"})
+
+        # reset index to have publication id column
+        final = final.reset_index().rename(columns={final.columns[0]: pub_field})
+
+        self.view.model_retrieval.setDataFrame(final)
+        self.view.info_label.setText(f"取得完了: {len(final)} レコード（ローカルとAPIをマージ）。")
+
+        # cleanup
+        try:
+            if getattr(self, "_api_worker", None):
+                self._api_worker.wait(1000)
+        except Exception:
+            pass
+        self._api_worker = None
 
     def _on_api_finished(self, js, err):
         self.view.retrieval_button.setEnabled(True)
