@@ -175,6 +175,9 @@ class MainView(QWidget):
         rb_layout2.addWidget(self.rb_title1)
         rb_layout2.addWidget(self.rb_title2)
 
+        self.cb_dwpi_title = QCheckBox("DWPIタイトル")
+        rb_layout2.addWidget(self.cb_dwpi_title)
+
         left_layout.addWidget(rb_group1)
         left_layout.addWidget(rb_group2)
 
@@ -186,13 +189,13 @@ class MainView(QWidget):
         self.cb_abstract_en = QCheckBox("抄録(オリジナル)")     # ← pending 対象
         self.cb_abstract_dwpi = QCheckBox("抄録(DWPI)")        # ← pending 対象
         self.cb_dsi = QCheckBox("DSI")
-        self.cb_dwpi_title = QCheckBox("DWPIタイトル")
+        # self.cb_dwpi_title = QCheckBox("DWPIタイトル")
         layout3.addWidget(self.cb_claim1)
         layout3.addWidget(self.cb_ind_claims)
         layout3.addWidget(self.cb_abstract_en)
         layout3.addWidget(self.cb_abstract_dwpi)
         layout3.addWidget(self.cb_dsi)
-        layout3.addWidget(self.cb_dwpi_title)
+        # layout3.addWidget(self.cb_dwpi_title)
 
         top_layout.addLayout(left_layout)
         top_layout.addWidget(cb_group3)
