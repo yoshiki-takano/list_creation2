@@ -186,6 +186,7 @@ class MainView(QWidget):
         layout3 = QVBoxLayout(cb_group3)
         self.cb_claim1 = QCheckBox("請求項1")                 # ← pending 対象
         self.cb_ind_claims = QCheckBox("独立請求項")           # ← pending 対象
+        self.cb_all_claims = QCheckBox("全請求項")               # ← pending 対象
         self.cb_abstract_en = QCheckBox("抄録(オリジナル)")     # ← pending 対象
         self.cb_abstract_dwpi = QCheckBox("抄録(DWPI)")        # ← pending 対象
         self.cb_dsi = QCheckBox("DSI")
@@ -405,6 +406,7 @@ class MainController:
         # options
         "claim1": "請求項1",                  # pending
         "ind_claims": "独立請求項",            # pending
+        "all_claims": "全請求項",            # pending
         "abstract_en": "抄録(オリジナル)",      # pending
         "abstract_dwpi": "抄録(DWPI)",         # pending
         "dwpi_title": "DWPIタイトル",
