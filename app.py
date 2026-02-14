@@ -6,7 +6,7 @@ import math
 import json
 import requests
 import pandas as pd
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional
 
 from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QPushButton, QLabel, QFileDialog,
@@ -63,7 +63,8 @@ class ExcelReader:
         if not path:
             raise ValueError("No file path provided to ExcelReader.read()")
         try:
-            preview = pd.read_excel(path, header=None, nrows=preview_rows, engine="openpyxl", dtype=str)
+            preview = pd.read_excel(path, header=None, nrows=preview_rows,
+                                    engine="openpyxl", dtype=str)
             self.header_row = None
             for i in range(len(preview)):
                 row = preview.iloc[i].astype(str)
@@ -90,7 +91,6 @@ class MainView(QWidget):
         self.setGeometry(100, 100, 1000, 700)
 
         self.layout = QVBoxLayout(self)
-
         self.info_label = QLabel("Load an Excel file to display its contents.")
         self.layout.addWidget(self.info_label)
 
@@ -118,27 +118,21 @@ class MainView(QWidget):
         # ===== 標準項目（チェックボックス群） =====
         standard_group = QGroupBox("標準項目")
         grid = QGridLayout(standard_group)
-
-        # 列数（配置調整）
         columns = 5
-
-        # 項目定義（表示名, 内部キー）
-        # ※ ここは UI 名（日本語）を要件に合わせて定義
         standard_items = [
             ("国名コード", "country_code"),
             ("ファミリ番号", "family_id"),
             ("公報番号", "publication_id"),
-            ("公開番号", "pub_no"),                   # ← pending 対象
-            ("登録番号", "reg_no"),                    # ← pending 対象
+            ("公開番号", "pub_no"),                 # ← pending
+            ("登録番号", "reg_no"),                 # ← pending
             ("出願番号", "app_no"),
             ("出願日", "app_date"),
-            ("特許分類", "patent_class"),              # ← pending 対象
-            ("優先権情報", "priority_info"),           # ← pending 対象
-            ("五庁有失効/その他ファミリ", "valid_family_5offices"),  # ← pending 対象
-            ("PDFリンク", "pdf"),                      # ← pending 対象
-            ("法的状況", "legal_status"),              # ← pending 対象
+            ("特許分類", "patent_class"),           # ← pending
+            ("優先権情報", "priority_info"),        # ← pending
+            ("五庁有失効/その他ファミリ", "valid_family_5offices"),  # ← pending
+            ("PDFリンク", "pdf"),                   # ← pending
+            ("法的状況", "legal_status"),           # ← pending
         ]
-
         self.standard_checkboxes = {}
         n_items = len(standard_items)
         rows = math.ceil(n_items / columns)
@@ -149,12 +143,10 @@ class MainView(QWidget):
             col = idx // rows
             row = idx % rows
             grid.addWidget(cb, row, col)
-
         r_layout.addWidget(standard_group)
 
         # 上段オプション群（左：ラジオ、右：オプション）
         top_layout = QHBoxLayout()
-
         left_layout = QVBoxLayout()
 
         # Radio group 1
@@ -174,7 +166,6 @@ class MainView(QWidget):
         self.rb_title1.setChecked(True)
         rb_layout2.addWidget(self.rb_title1)
         rb_layout2.addWidget(self.rb_title2)
-
         self.cb_dwpi_title = QCheckBox("DWPIタイトル")
         rb_layout2.addWidget(self.cb_dwpi_title)
 
@@ -184,25 +175,23 @@ class MainView(QWidget):
         # Optional checkboxes
         cb_group3 = QGroupBox("オプション")
         layout3 = QVBoxLayout(cb_group3)
-        self.cb_claim1 = QCheckBox("請求項1")                 # ← pending 対象
-        self.cb_ind_claims = QCheckBox("独立請求項")           # ← pending 対象
-        self.cb_all_claims = QCheckBox("全請求項")               # ← pending 対象
-        self.cb_abstract_en = QCheckBox("抄録(オリジナル)")     # ← pending 対象
-        self.cb_abstract_dwpi = QCheckBox("抄録(DWPI)")        # ← pending 対象
-        self.cb_dwpi_family = QCheckBox("DWPIファミリーメンバー") # ← pending 対象
+        self.cb_claim1 = QCheckBox("請求項1")             # ← pending
+        self.cb_ind_claims = QCheckBox("独立請求項")       # ← pending
+        self.cb_all_claims = QCheckBox("全請求項")         # ← pending
+        self.cb_abstract_en = QCheckBox("抄録(オリジナル)") # ← pending
+        self.cb_abstract_dwpi = QCheckBox("抄録(DWPI)")    # ← pending
+        self.cb_dwpi_family = QCheckBox("DWPI ファミリーメンバー")  # ← 表示ラベル統一
         self.cb_dsi = QCheckBox("DSI index")
-        # self.cb_dwpi_title = QCheckBox("DWPIタイトル")
+
         layout3.addWidget(self.cb_claim1)
         layout3.addWidget(self.cb_ind_claims)
         layout3.addWidget(self.cb_abstract_en)
         layout3.addWidget(self.cb_abstract_dwpi)
         layout3.addWidget(self.cb_dwpi_family)
         layout3.addWidget(self.cb_dsi)
-        # layout3.addWidget(self.cb_dwpi_title)
 
         top_layout.addLayout(left_layout)
         top_layout.addWidget(cb_group3)
-
         r_layout.addLayout(top_layout)
 
         # スクリーナ優先
@@ -286,16 +275,16 @@ class MainView(QWidget):
 
 
 # =========================
-# 名前抽出（既存の関数：必要に応じて使用）
+# 名前抽出（既存の関数）
 # =========================
 _ASIAN_RE = re.compile(
     r'['
-    r'\u2E80-\u2EFF'  # CJK Radicals Supplement
-    r'\u3000-\u303F'  # CJK Symbols and Punctuation
-    r'\u31C0-\u31EF'  # CJK Strokes
-    r'\u3400-\u4DBF'  # CJK Unified Ideographs Extension A
-    r'\u4E00-\u9FFF'  # CJK Unified Ideographs
-    r'\uF900-\uFAFF'  # CJK Compatibility Ideographs
+    r'\u2E80-\u2EFF'   # CJK Radicals Supplement
+    r'\u3000-\u303F'   # CJK Symbols and Punctuation
+    r'\u31C0-\u31EF'   # CJK Strokes
+    r'\u3400-\u4DBF'   # CJK Unified Ideographs Extension A
+    r'\u4E00-\u9FFF'   # CJK Unified Ideographs
+    r'\uF900-\uFAFF'   # CJK Compatibility Ideographs
     r'\U00020000-\U0002A6DF'  # CJK Ext B
     r'\U0002A700-\U0002B73F'  # CJK Ext C
     r'\U0002B740-\U0002B81F'  # CJK Ext D
@@ -303,15 +292,15 @@ _ASIAN_RE = re.compile(
     r'\U0002CEB0-\U0002EBEF'  # CJK Ext F
     r'\U00030000-\U0003134F'  # CJK Ext G
     r'\U00031350-\U000323AF'  # CJK Ext H
-    r'\u3040-\u309F'  # Hiragana
-    r'\u30A0-\u30FF'  # Katakana
-    r'\u31F0-\u31FF'  # Katakana Phonetic Extensions
-    r'\uFF66-\uFF9F'  # Halfwidth Katakana
-    r'\u1100-\u11FF'  # Hangul Jamo
-    r'\u3130-\u318F'  # Hangul Compatibility Jamo
-    r'\uA960-\uA97F'  # Hangul Jamo Extended-A
-    r'\uAC00-\uD7AF'  # Hangul Syllables
-    r'\uD7B0-\uD7FF'  # Hangul Jamo Extended-B
+    r'\u3040-\u309F'   # Hiragana
+    r'\u30A0-\u30FF'   # Katakana
+    r'\u31F0-\u31FF'   # Katakana Phonetic Extensions
+    r'\uFF66-\uFF9F'   # Halfwidth Katakana
+    r'\u1100-\u11FF'   # Hangul Jamo
+    r'\u3130-\u318F'   # Hangul Compatibility Jamo
+    r'\uA960-\uA97F'   # Hangul Jamo Extended-A
+    r'\uAC00-\uD7AF'   # Hangul Syllables
+    r'\uD7B0-\uD7FF'   # Hangul Jamo Extended-B
     r']'
 )
 _LATIN_PRESENT_RE = re.compile(r'[A-Za-z\u00C0-\u024F]')
@@ -342,75 +331,77 @@ def extract_english_names(cell: object) -> str:
 class ApiWorker(QThread):
     finished = Signal(object, object)  # (json_or_none, error_or_none)
 
-    def __init__(self, api_key: str, pub_numbers: List[str], limit: int = 100, 
-                 offset: int = 0, fields: List[str] = None, 
-                 query_alg: str = "BASIC",
-                 query_field: str = "PUBLICATION_NUMBER",
-                 query_op: str = "IN",
-                 values: List[str] = None,
-                 parent=None):
+    def __init__(
+        self,
+        api_key: str,
+        pub_numbers: Optional[List[str]] = None,
+        limit: int = 100,
+        offset: int = 0,
+        fields: Optional[List[str]] = None,
+        query_alg: str = "BASIC",
+        query_field: str = "PUBLICATION_NUMBER",
+        query_op: str = "IN",
+        values: Optional[List[str]] = None,
+        timeout: tuple = (10, 90),   # 接続10s / 読み取り90s
+        parent=None
+    ):
         super().__init__(parent)
         self.api_key = api_key
-        self.pub_numbers = pub_numbers
+        self.pub_numbers = pub_numbers or []
         self.limit = limit
         self.offset = offset
         self.fields = fields
-        
         self.query_alg = query_alg
         self.query_field = query_field
         self.query_op = query_op
         self.values = values
+        self.timeout = timeout
 
     def run(self):
-        API_URL = "https://api.clarivate.com/patents/search/"
+        # 末尾スラッシュなし
+        API_URL = "https://api.clarivate.com/patents/search"
+
         headers = {
             "accept": "application/json",
             "X-ApiKey": self.api_key,
             "Content-Type": "application/json",
         }
-        # payload = {
-        #     "QUERY": [
-        #         {
-        #             "ALG": "BASIC",
-        #             "FIELD": "PUBLICATION_NUMBER",
-        #             "OP": "IN",
-        #             "VALUE": self.pub_numbers,
-        #         }
-        #     ],
-        #     "LIMIT": self.limit,
-        #     "OFFSET": self.offset,
-        # }
 
-        # 既定は従来どおり pub_numbers を使う
         vals = self.values if self.values is not None else (self.pub_numbers or [])
 
-        # ★ BASIC / SQL を切り替え
         if self.query_alg.upper() == "SQL":
-            query_block = {
-                "ALG": "SQL",
-                "FIELD": self.query_field,
-                "OP": self.query_op,
-                "VALUE": vals,
+            # 正規化: 文字列化 + strip + 空要素除去
+            vals_norm = [str(v).strip() for v in vals if str(v).strip()]
+            value_str = ",".join(vals_norm)
+
+            payload = {
+                "QUERY": {
+                    "ALG": "SQL",
+                    "FIELD": self.query_field,
+                    "OP": self.query_op,
+                    "VALUE": value_str,
+                },
+                "LIMIT": self.limit,
+                "OFFSET": self.offset,
             }
         else:
-            query_block = [{
-                "ALG": "BASIC",
-                "FIELD": self.query_field,
-                "OP": self.query_op,
-                "VALUE": vals,
-            }]
-
-        payload = {
-            "QUERY": query_block,
-            "LIMIT": self.limit,
-            "OFFSET": self.offset,
-        }
+            # BASIC のときは list
+            payload = {
+                "QUERY": [{
+                    "ALG": "BASIC",
+                    "FIELD": self.query_field,
+                    "OP": self.query_op,
+                    "VALUE": vals,
+                }],
+                "LIMIT": self.limit,
+                "OFFSET": self.offset,
+            }
 
         if self.fields:
             payload["FIELDS"] = self.fields
 
         try:
-            r = requests.post(API_URL, headers=headers, json=payload, timeout=30)
+            r = requests.post(API_URL, headers=headers, json=payload, timeout=self.timeout)
             r.raise_for_status()
             js = r.json()
             self.finished.emit(js, None)
@@ -429,28 +420,27 @@ class ApiWorker(QThread):
 # =========================
 class MainController:
     # ---- 固定マッピング（仕様） ----
-    # 内部キー -> 表示名（列名）
     KEY_TO_LABEL: Dict[str, str] = {
         "country_code": "国名コード",
         "family_id": "ファミリ番号",
         "publication_id": "公報番号",
-        "pub_no": "公開番号",                 # pending
-        "reg_no": "登録番号",                 # pending
+        "pub_no": "公開番号",         # pending
+        "reg_no": "登録番号",         # pending
         "app_no": "出願番号",
         "app_date": "出願日",
-        "patent_class": "特許分類",           # pending
-        "priority_info": "優先権情報",        # pending
+        "patent_class": "特許分類",    # pending
+        "priority_info": "優先権情報", # pending
         "valid_family_5offices": "五庁有失効/その他ファミリ",  # pending
-        "pdf": "PDFリンク",                   # pending
-        "legal_status": "法的状況",           # pending
+        "pdf": "PDFリンク",            # pending
+        "legal_status": "法的状況",     # pending
         # options
-        "claim1": "請求項1",                  # pending
-        "ind_claims": "独立請求項",            # pending
-        "all_claims": "全請求項",            # pending
-        "abstract_en": "抄録(オリジナル)",      # pending
-        "abstract_dwpi": "抄録(DWPI)",         # pending
-        "dwpi_title": "DWPIタイトル",      # pending
-        "dwpi_family": "DWPIファミリーメンバー",
+        "claim1": "請求項1",           # pending
+        "ind_claims": "独立請求項",     # pending
+        "all_claims": "全請求項",       # pending
+        "abstract_en": "抄録(オリジナル)",  # pending
+        "abstract_dwpi": "抄録(DWPI)",      # pending
+        "dwpi_title": "DWPIタイトル",
+        "dwpi_family": "DWPI ファミリーメンバー",  # ← 統一
         "dsi": "DSI index",
     }
 
@@ -462,7 +452,6 @@ class MainController:
         "app_date": "APPLICATION_DATE",
         "dwpi_title": "DWPI_TITLE",
         "dsi": "DSI_STRENGTH_INDEX",
-        # "patent_class": "CPC_CURRENT",  # ← 本仕様では pending 扱いのため取得しない
     }
 
     # pending 項目（列だけ作成）
@@ -476,11 +465,27 @@ class MainController:
         self.view.set_controller(self)
         self.view.load_button.clicked.connect(self.load_excel_file)
         self.view.retrieval_button.clicked.connect(self.on_retrieve)
-        self._need_family: bool = False          # ★ 追加
-        self._final_after_first: pd.DataFrame | None = None  # ★ 追加
-        self._fam_worker: ApiWorker | None = None            # ★ 追加
 
-        # Relevant へ残す列（既存）
+        # 内部状態
+        self._need_family: bool = False
+        self._final_after_first: Optional[pd.DataFrame] = None
+        self._api_worker: Optional[ApiWorker] = None
+        self._fam_worker: Optional[ApiWorker] = None
+        self._merge_left_df: Optional[pd.DataFrame] = None
+        self._last_fields: Optional[List[str]] = None
+        self._screener_first: bool = False
+        self._pub_field_for_merge: str = "PUBLICATION_NUMBER"
+
+        # 2回目に使用する「API由来の fam_ids」を保持
+        self._fam_ids_series_from_api: Optional[pd.Series] = None
+
+        # 2回目バッチ用
+        self._fam_batches: List[List[str]] = []
+        self._fam_rows_accum: List[dict] = []
+        self._fam_batch_size: int = 200
+        self._api_key: str = ""
+
+        # Relevant へ残す列
         self.desired_columns = [
             "DWPI アクセッション番号",
             "公報番号",
@@ -490,15 +495,8 @@ class MainController:
             "出願番号",
             "出願日",
             "公報発行日",
-            "DWPI ファミリーメンバー",
+            "DWPI ファミリーメンバー",  # ← 表示名と一致
         ]
-
-        # 取得時に使用する内部状態
-        self._merge_left_df: pd.DataFrame | None = None
-        self._last_fields: List[str] | None = None
-        self._screener_first: bool = False
-        self._pub_field_for_merge: str = "PUBLICATION_NUMBER"
-        self._api_worker: ApiWorker | None = None
 
     # -------------------
     # Excel 読み込み
@@ -507,6 +505,7 @@ class MainController:
         file_path = self.view.get_file_path()
         if not file_path:
             return
+
         reader = ExcelReader()
         df = reader.read(file_path)
         if df is None:
@@ -531,7 +530,8 @@ class MainController:
                 break
 
         if judgment_col is None:
-            self.view.update_ui(df_all, filtered=pd.DataFrame(), header_row=reader.header_row, missing_cols=["JUDGMENT / JUDGEMENT"])
+            self.view.update_ui(df_all, filtered=pd.DataFrame(),
+                                header_row=reader.header_row, missing_cols=["JUDGMENT / JUDGEMENT"])
             return
 
         filtered = df[df[judgment_col].astype(str).str.strip().str.lower() == "relevant"]
@@ -541,7 +541,7 @@ class MainController:
         missing = [c for c in self.desired_columns if c not in filtered.columns]
         selected = filtered[cols_present].copy() if cols_present else pd.DataFrame()
 
-        # 国名コード（ここでは Relevant 表示用。Retrieval 時にも別途計算する）
+        # 国名コード（Relevant 表示用）
         if '国名コード' in selected.columns:
             selected = selected.drop(columns=['国名コード'])
         if '公報番号' in selected.columns:
@@ -550,10 +550,11 @@ class MainController:
             codes = pd.Series([''] * len(selected), index=selected.index)
         selected.insert(0, '国名コード', codes)
 
-        self.view.update_ui(df_all, filtered=selected, header_row=reader.header_row, missing_cols=missing if missing else None)
+        self.view.update_ui(df_all, filtered=selected, header_row=reader.header_row,
+                            missing_cols=missing if missing else None)
 
     # -------------------
-    # Retrieval（本修正の核心）
+    # Retrieval
     # -------------------
     def on_retrieve(self):
         # Relevant タブのデータを取得
@@ -586,14 +587,11 @@ class MainController:
             "abstract_dwpi": options["abstract_dwpi"],
             "dsi": options["dsi"],
             "dwpi_title": options["dwpi_title"],
-            "dwpi_family": options["dwpi_family"],  # ★ 追加
+            "dwpi_family": options["dwpi_family"],  # ★
         }
-        # optional_selected_keys = [k for k, v in optional_selected_flags.items() if v]      
         optional_selected_keys = [k for k, v in optional_selected_flags.items() if v]
-        self._need_family = optional_selected_flags.get("dwpi_family", False)  # ★ ここを修正
+        self._need_family = optional_selected_flags.get("dwpi_family", False)
 
-        # self._need_family = ("dwpi_family" in standard_selected_keys)  # ★ 追加
-        
         # 2) 左側（ローカル）DF のひな形（index=pubs）
         left = pd.DataFrame(index=pubs)
 
@@ -603,7 +601,7 @@ class MainController:
         # API で取得すべきフィールド集合
         api_fields_needed: set[str] = set()
 
-        # 3) 標準項目：pending / screener-first / API を判定しながら列を作る
+        # 3) 標準項目
         for key in standard_selected_keys:
             label = self.KEY_TO_LABEL.get(key, key)
 
@@ -613,21 +611,20 @@ class MainController:
                 left[label] = series
                 continue
 
-            # ★ dwpi_family は 2 回目 API で埋めるので、まず空列だけ持っておく
+            # (b) dwpi_family は 2 回目で埋めるので空列を持っておく
             if key == "dwpi_family":
                 left[label] = pd.NA
-                # 2回目の検索に使うので、1回目で必ず DWPI_ACCESSION_NUMBER を取る
-                api_fields_needed.add(self.KEY_TO_API["family_id"])  # "DWPI_ACCESSION_NUMBER"
+                # 2回目で使うので1回目に DWPI_ACCESSION_NUMBER を必ず取得
+                api_fields_needed.add(self.KEY_TO_API["family_id"])
                 continue
 
-            # (b) pending：列だけ（空）
+            # (c) pending：列だけ（空）
             if key in self.PENDING_KEYS:
                 left[label] = ""
                 continue
 
-            # (c) スクリーナ優先：ローカル列があれば先に採用、なければ API
+            # (d) スクリーナ優先
             if self._screener_first:
-                # 既知のローカル列名（読み込み済み Excel 側の候補）
                 candidate_local = {
                     "family_id": "DWPI アクセッション番号",
                     "publication_id": "公報番号",
@@ -639,41 +636,34 @@ class MainController:
                     "pdf": "PDFリンク",
                     "legal_status": "法的状況",
                 }.get(key)
-
                 used_local = False
                 if candidate_local and candidate_local in local_by_pub.columns:
                     left[label] = local_by_pub[candidate_local].reindex(pubs)
                     used_local = True
-
                 if not used_local:
-                    # API で取得
                     api_field = self.KEY_TO_API.get(key)
                     if api_field:
                         api_fields_needed.add(api_field)
-                        # 後で充填するため空の列を保持
                         left[label] = pd.NA
                 continue
 
-            # (d) スクリーナ優先 OFF：pending 以外は API 取得
+            # (e) スクリーナ優先 OFF：pending 以外は API 取得
             api_field = self.KEY_TO_API.get(key)
             if api_field:
                 api_fields_needed.add(api_field)
                 left[label] = pd.NA
             else:
-                # マッピング外（念のため空列）
                 left[label] = ""
 
         # 4) オプション項目
         for key in optional_selected_keys:
             label = self.KEY_TO_LABEL.get(key, key)
-            
             if key == "dwpi_family":
                 left[label] = pd.NA
-                api_field_for_famid = self.KEY_TO_API.get("family_id")  # "DWPI_ACCESSION_NUMBER"
+                api_field_for_famid = self.KEY_TO_API.get("family_id")
                 if api_field_for_famid:
                     api_fields_needed.add(api_field_for_famid)
                 continue
-
             if key in self.PENDING_KEYS:
                 left[label] = ""
             else:
@@ -682,47 +672,36 @@ class MainController:
                     api_fields_needed.add(api_field)
                     left[label] = pd.NA
 
-            # if key in self.PENDING_KEYS:
-            #     # pending: 列だけ追加
-            #     left[label] = ""
-            # else:
-            #     # DSI / DWPIタイトルのみ API 取得対象
-            #     api_field = self.KEY_TO_API.get(key)
-            #     if api_field:
-            #         api_fields_needed.add(api_field)
-            #         left[label] = pd.NA
-
         # マージ用に PUBLICATION_NUMBER を必ず要求（API 取得がある場合）
         if api_fields_needed:
             api_fields_needed.add("PUBLICATION_NUMBER")
 
         # 5) API 取得不要なら、そのまま出力
         if not api_fields_needed:
-            # ユーザが「公報番号」をチェックしていて、まだ列が無ければ pubs で補完
             pub_label = self.KEY_TO_LABEL["publication_id"]
             if ("publication_id" in standard_selected_keys) and (pub_label not in left.columns):
-                # left[pub_label] = pubs
                 left[pub_label] = pd.Series(left.index, index=left.index)
             final = left.reset_index(drop=True)
             self.view.model_retrieval.setDataFrame(final)
             self.view.info_label.setText(f"スクリーナ優先: ローカルのみで {len(final)} レコードを表示しました。")
             return
 
-        # 6) API キー（環境変数 or 入力）
-        # api_key = os.environ.get("IP_DATA_API", "").strip()        
+        # 6) API キー
         api_key = (
-            getattr(self._api_worker, "api_key", "")  # 1回目に実際に使ったキー
+            getattr(self._api_worker, "api_key", "")
             or os.environ.get("IP_DATA_API", "").strip()
         )
-
         if not api_key:
             key, ok = QInputDialog.getText(self.view, "APIキー入力", "Clarivate API Key (IP_DATA_API):")
             if not ok or not key.strip():
                 QMessageBox.warning(self.view, "APIキー未指定", "APIキーが指定されていないため処理を中止します。")
                 return
             api_key = key.strip()
-            save = QMessageBox.question(self.view, "保存確認", "入力された API キーを環境変数 IP_DATA_API に保存しますか？\n(Windows の setx を使用)",
-                                        QMessageBox.Yes | QMessageBox.No)
+            save = QMessageBox.question(
+                self.view, "保存確認",
+                "入力された API キーを環境変数 IP_DATA_API に保存しますか？\n(Windows の setx を使用)",
+                QMessageBox.Yes | QMessageBox.No
+            )
             if save == QMessageBox.Yes:
                 try:
                     import subprocess
@@ -732,17 +711,28 @@ class MainController:
                 except Exception:
                     self.view.info_label.setText("APIキーは保存されませんでしたが、取得は行います。")
 
-        # 7) API 呼び出し開始
+        # 7) API 呼び出し開始（1回目）
+        self._api_key = api_key
         self._merge_left_df = left
         self._last_fields = list(api_fields_needed)
+        self._fam_ids_series_from_api = None  # リセット
+
         self.view.retrieval_button.setEnabled(False)
         self.view.info_label.setText(f"API 呼び出し中... {len(pubs)} 公報番号を送信します（ローカルデータとマージ）")
-        self._api_worker = ApiWorker(api_key=api_key, pub_numbers=pubs, limit=len(pubs), fields=self._last_fields, parent=self.view)
+
+        self._api_worker = ApiWorker(
+            api_key=api_key,
+            pub_numbers=pubs,
+            limit=len(pubs),
+            fields=self._last_fields,
+            timeout=(10, 90),
+            parent=self.view
+        )
         self._api_worker.finished.connect(self._on_api_finished_merge)
         self._api_worker.start()
 
     # -------------------
-    # API 結果マージ
+    # API 結果マージ（1回目完了時）
     # -------------------
     def _on_api_finished_merge(self, js, err):
         # UI 復帰
@@ -788,14 +778,13 @@ class MainController:
                 pub_field = cand
                 break
         if pub_field is None:
-            # 大文字小文字無視の探索
             for c in df_api.columns:
                 if str(c).strip().upper() == "PUBLICATION_NUMBER":
                     pub_field = c
                     break
 
         if pub_field is None:
-            # マージ不可：API の生結果表示にフォールバック
+            # マージ不可：API の生結果表示
             self.view.model_retrieval.setDataFrame(df_api)
             self.view.info_label.setText(f"取得完了: {len(df_api)} レコードを表示しました（公報番号でのマージ不可）。")
             self._api_worker = None
@@ -812,11 +801,10 @@ class MainController:
             self._api_worker = None
             return
 
-        # APIフィールド -> 内部キー -> 表示名 の順でマッピングして埋める
+        # APIフィールド -> 内部キー -> 表示名
         api_to_key = {v: k for k, v in self.KEY_TO_API.items()}
         api_cols_in_df = [c for c in df_api.columns if c in api_to_key]
 
-        # left index は公報番号文字列
         final = left.copy()
         final.index = final.index.map(str)
 
@@ -824,6 +812,10 @@ class MainController:
             key = api_to_key[api_col]
             label = self.KEY_TO_LABEL.get(key, key)
             series = df_api[api_col].reindex(final.index)
+
+            # family_id のシリーズは、2回目の IN に必ず使うため退避（API由来であることが重要）
+            if key == "family_id":
+                self._fam_ids_series_from_api = series.astype(str).str.strip()
 
             if label not in final.columns:
                 final[label] = series
@@ -835,77 +827,56 @@ class MainController:
                     # API 優先：全面置換
                     final[label] = series
 
-        # ユーザが「公報番号」をチェックしていて列が空なら pubs で補完
-        # pub_label = self.KEY_TO_LABEL["publication_id"]
-        # if pub_label in final.columns:
-        #     final[pub_label] = final[pub_label].fillna(final.index)
-
-        # ユーザが「公報番号」をチェックしていて列が空なら pubs で補完
+        # 「公報番号」列の欠損を index で補完
         pub_label = self.KEY_TO_LABEL["publication_id"]
         if pub_label in final.columns:
             mask = final[pub_label].isna()
             final.loc[mask, pub_label] = pd.Series(final.index, index=final.index)[mask]
 
         final = final.reset_index(drop=True)
-        self._final_after_first = final.copy()  # ★ 2回目に備えて保持
-            
-        # ★ ここから：DWPIファミリーメンバーが必要なら 2回目 API を起動
-        if self._need_family:
-            fam_label = self.KEY_TO_LABEL["dwpi_family"]        # "DWPI ファミリーメンバー"
-            fam_id_label = self.KEY_TO_LABEL["family_id"]       # "ファミリ番号"
+        self._final_after_first = final.copy()
 
-            if fam_id_label not in final.columns:
-                # 念のためガード：もし1回目で取れていなければ中止
+        # ★ DWPIファミリが必要なら 2回目（SQL＋分割バッチ）
+        if self._need_family:
+            fam_label = self.KEY_TO_LABEL["dwpi_family"]  # "DWPI ファミリーメンバー"
+            fam_id_label = self.KEY_TO_LABEL["family_id"] # "ファミリ番号"
+
+            if fam_id_label not in final.columns and self._fam_ids_series_from_api is None:
+                # ガード：1回目で取れていなければ中止
                 self.view.model_retrieval.setDataFrame(final)
                 self.view.info_label.setText(f"取得完了: {len(final)} レコード（ファミリ番号が無いためファミリーメンバーは未取得）。")
                 self._api_worker = None
                 return
 
-            # 2回目のクエリ: DWPI_ACCESSION_NUMBER IN (...)
-            fam_ids = (
-                final[fam_id_label]
-                .dropna()
-                .astype(str)
-                .str.strip()
-                .unique()
-                .tolist()
-            )
-            fam_ids = [fid for fid in fam_ids if fid and fid.lower() not in ("nan", "none", "null")]
+            # 2回目に投げる fam_ids は「API由来」を最優先で使用
+            if self._fam_ids_series_from_api is not None:
+                fam_ids = (
+                    self._fam_ids_series_from_api.dropna()
+                        .astype(str).str.strip()
+                        .replace({"": pd.NA, "nan": pd.NA, "none": pd.NA, "null": pd.NA})
+                        .dropna().unique().tolist()
+                )
+            else:
+                fam_ids = (
+                    final[fam_id_label].dropna()
+                        .astype(str).str.strip()
+                        .replace({"": pd.NA, "nan": pd.NA, "none": pd.NA, "null": pd.NA})
+                        .dropna().unique().tolist()
+                )
+
+            print(f"[DEBUG] fam_ids(API-based) count = {len(fam_ids)}; sample = {fam_ids[:5]}")
+
             if not fam_ids:
-                # 取れるものが無ければそのまま出す
                 self.view.model_retrieval.setDataFrame(final)
                 self.view.info_label.setText(f"取得完了: {len(final)} レコード（ファミリIDなしのためファミリーメンバーは無し）。")
                 self._api_worker = None
                 return
 
-            # 2回目ワーカー起動（SQLクエリ）
-            self.view.info_label.setText(f"取得中... {len(fam_ids)} ファミリから DWPI ファミリーメンバーを検索しています。")
-            # api_key = os.environ.get("IP_DATA_API", "").strip()  # 1回目と同じキーを再使用（必要なら保持しておく）
-            api_key = (
-                getattr(self._api_worker, "api_key", "")  # 1回目で使用したキーを再利用
-                or os.environ.get("IP_DATA_API", "").strip()
-            )
-
-            if not api_key and hasattr(self, "_api_worker") and self._api_worker:
-                # 1回目が入力保存したばかりなら環境変数に入っているはず。なければ警告だけ（今回は簡略化）
-                pass
-
-            self._fam_worker = ApiWorker(
-                api_key=api_key,
-                pub_numbers=None,
-                limit=10000,  # 余裕を持たせる。必要なら分割実行に拡張可
-                fields=["DWPI_ACCESSION_NUMBER", "DWPI_PUBLICATION_NUMBER"],
-                query_alg="SQL",
-                query_field="DWPI_ACCESSION_NUMBER",
-                query_op="IN",
-                values=fam_ids,
-                parent=self.view
-            )
-            self._fam_worker.finished.connect(self._on_family_finished)
-            self._fam_worker.start()
-            # ★ ここでは return せずに、2回目完了で最終表示にします
+            # 分割バッチ起動
+            self._start_family_batches(fam_ids, self._api_key)
             return
 
+        # 2回目不要ならここで確定
         self.view.model_retrieval.setDataFrame(final)
         self.view.info_label.setText(f"取得完了: {len(final)} レコード（ローカルとAPIをマージ）。")
 
@@ -918,57 +889,92 @@ class MainController:
         self._api_worker = None
 
     # -------------------
-    # アプリ終了時のクリーンアップ
+    # 2回目（DWPIファミリ）分割バッチ
     # -------------------
-    def shutdown(self):
-        worker = getattr(self, "_api_worker", None)
-        if worker and worker.isRunning():
-            try:
-                worker.wait(3000)
-            except Exception:
-                pass
-
-    def _on_family_finished(self, js, err):
-        # UI 復帰など
-        if err:
-            # 2回目が失敗しても、1回目の結果は表示する
-            final = self._final_after_first if self._final_after_first is not None else pd.DataFrame()
-            self.view.model_retrieval.setDataFrame(final)
-            self.view.info_label.setText(f"DWPIファミリーメンバー取得エラー: {err}\n 先に取得済みの {len(final)} レコードを表示します。")
-            self._fam_worker = None
+    def _start_family_batches(self, fam_ids: List[str], api_key: str):
+        """DWPI_ACCESSION_NUMBER のリストをバッチに分けて逐次検索を開始。"""
+        self._fam_batches = [fam_ids[i:i + self._fam_batch_size] for i in range(0, len(fam_ids), self._fam_batch_size)]
+        self._fam_rows_accum = []
+        if not self._fam_batches:
+            self._finish_family_batches()
             return
 
-        # 結果配列抽出（1回目と同様の安全化）
-        rows = []
-        if isinstance(js, dict):
-            for key in ("RESULTS", "results", "data", "records", "result"):
-                if key in js and isinstance(js[key], list):
-                    rows = js[key]
-                    break
-            if not rows:
-                for k, v in js.items():
-                    if isinstance(v, list) and v and isinstance(v[0], dict):
-                        rows = v
-                        break
-        elif isinstance(js, list):
-            rows = js
+        self.view.info_label.setText(f"取得中... {len(fam_ids)} ファミリを {len(self._fam_batches)} バッチで検索します。")
+        self._run_next_family_batch(api_key)
 
-        # DataFrame化（なければそのまま）
-        if not rows:
-            final = self._final_after_first if self._final_after_first is not None else pd.DataFrame()
+    def _run_next_family_batch(self, api_key: str):
+        if not self._fam_batches:
+            self._finish_family_batches()
+            return
+
+        batch = self._fam_batches.pop(0)
+        self.view.info_label.setText(
+            f"DWPIファミリーメンバー取得中... 残り {len(self._fam_batches)} バッチ（今回 {len(batch)} 件）"
+        )
+
+        # バッチ用ワーカー（SQL / FIELDS = ACC + PUB）
+        self._fam_worker = ApiWorker(
+            api_key=api_key,
+            pub_numbers=None,
+            limit=10000,
+            fields=["DWPI_ACCESSION_NUMBER", "DWPI_PUBLICATION_NUMBER"],
+            query_alg="SQL",
+            query_field="DWPI_ACCESSION_NUMBER",
+            query_op="IN",
+            values=batch,
+            timeout=(10, 90),
+            parent=self.view
+        )
+        self._fam_worker.finished.connect(self._on_family_batch_finished)
+        self._fam_worker.start()
+
+    def _on_family_batch_finished(self, js, err):
+        if err:
+            # エラーだが、ここまでの分は生かして続行
+            self.view.info_label.setText(f"DWPIファミリーメンバー取得バッチでエラー: {err}\n可能な範囲で続行します。")
+        else:
+            # rows 抽出（安全化）
+            rows = []
+            if isinstance(js, dict):
+                for key in ("RESULTS", "results", "data", "records", "result"):
+                    if key in js and isinstance(js[key], list):
+                        rows = js[key]
+                        break
+                if not rows:
+                    for k, v in js.items():
+                        if isinstance(v, list) and v and isinstance(v[0], dict):
+                            rows = v
+                            break
+            elif isinstance(js, list):
+                rows = js
+
+            if rows:
+                self._fam_rows_accum.extend(rows)
+
+        # 次のバッチへ
+        try:
+            if getattr(self, "_fam_worker", None):
+                self._fam_worker.wait(1000)
+        except Exception:
+            pass
+        self._fam_worker = None
+
+        self._run_next_family_batch(self._api_key)
+
+    def _finish_family_batches(self):
+        """全バッチの結果を集計し、DWPI ファミリーメンバー列を形成して表示。"""
+        final = self._final_after_first.copy() if self._final_after_first is not None else pd.DataFrame()
+        if final.empty:
+            self.view.model_retrieval.setDataFrame(final)
+            self.view.info_label.setText("完了（レコードなし）")
+            return
+
+        if not self._fam_rows_accum:
             self.view.model_retrieval.setDataFrame(final)
             self.view.info_label.setText(f"取得完了: {len(final)} レコード（ファミリーメンバーは0件）。")
-            self._fam_worker = None
             return
 
-        try:
-            fam_df = pd.DataFrame(rows)
-        except Exception:
-            final = self._final_after_first if self._final_after_first is not None else pd.DataFrame()
-            self.view.model_retrieval.setDataFrame(final)
-            self.view.info_label.setText(f"取得完了: {len(final)} レコード（ファミリJSONを表に変換できませんでした）。")
-            self._fam_worker = None
-            return
+        fam_df = pd.DataFrame(self._fam_rows_accum)
 
         # 必須列の特定（大文字小文字の差異に耐性）
         def find_col(df, name_upper):
@@ -980,62 +986,63 @@ class MainController:
         col_famid = find_col(fam_df, "DWPI_ACCESSION_NUMBER")
         col_pub   = find_col(fam_df, "DWPI_PUBLICATION_NUMBER")
 
-        final = self._final_after_first.copy() if self._final_after_first is not None else pd.DataFrame()
         fam_id_label = self.KEY_TO_LABEL["family_id"]      # "ファミリ番号"
         fam_label    = self.KEY_TO_LABEL["dwpi_family"]    # "DWPI ファミリーメンバー"
+        pub_label    = self.KEY_TO_LABEL["publication_id"] # "公報番号"
 
         if col_famid is None or col_pub is None or fam_id_label not in final.columns:
-            # 必要情報が揃わない場合は素通し
             self.view.model_retrieval.setDataFrame(final)
             self.view.info_label.setText(f"取得完了: {len(final)} レコード（ファミリーメンバーは列欠如のため付加できず）。")
-            self._fam_worker = None
             return
 
-        # 文字列化・整形（末尾の '_' を取り除くなど）
+        # 文字列化・整形（末尾 '_' 除去）
         fam_df[col_famid] = fam_df[col_famid].astype(str).str.strip()
         fam_df[col_pub]   = fam_df[col_pub].astype(str).str.strip().str.replace(r"_+$", "", regex=True)
 
-        # アクセッション番号 -> 公報番号リスト の辞書を作る
+        # アクセッション番号 -> 公報番号リスト
         fam_map = (
             fam_df.groupby(col_famid)[col_pub]
-            .apply(lambda s: sorted({p for p in s if p}))  # 重複除去・ソート
-            .to_dict()
+                  .apply(lambda s: sorted({p for p in s if p}))
+                  .to_dict()
         )
 
-        # ベース側の公報番号（同一ファミリ内に含まれていれば除外したい場合）
-        pub_label = self.KEY_TO_LABEL["publication_id"]  # "公報番号"
         base_has_pub = pub_label in final.columns
-
-        # 各行に「DWPI ファミリーメンバー」を埋める
+        sep = " | "  # ← 1セル内の連結表記を統一
         out = []
-        for idx, row in final.iterrows():
+        for _, row in final.iterrows():
             famid = str(row.get(fam_id_label, "")).strip()
             pubs = fam_map.get(famid, [])
             if base_has_pub:
                 base_pub = str(row.get(pub_label, "")).strip()
-                pubs = [p for p in pubs if p != base_pub]  # 自分自身を除外（必要なければ外してください）
-            out.append(", ".join(pubs))
+                # pubs = [p for p in pubs if p != base_pub]  # 自分自身を除外（不要なら削除）
+            out.append(sep.join(pubs))
         final[fam_label] = out
 
-        # 表示
         self.view.model_retrieval.setDataFrame(final)
-        self.view.info_label.setText(f"取得完了: {len(final)} レコード（ファミリーメンバー付加済み）。")
+        self.view.info_label.setText(
+            f"取得完了: {len(final)} レコード（DWPI ファミリーメンバー付加済み、{len(self._fam_rows_accum)} 件集計）。"
+        )
 
-        # 後始末
-        try:
-            if getattr(self, "_fam_worker", None):
-                self._fam_worker.wait(1000)
-        except Exception:
-            pass
-        self._fam_worker = None
+    # -------------------
+    # アプリ終了時のクリーンアップ
+    # -------------------
+    def shutdown(self):
+        for worker_attr in ("_api_worker", "_fam_worker"):
+            worker = getattr(self, worker_attr, None)
+            if worker and worker.isRunning():
+                try:
+                    worker.wait(3000)
+                except Exception:
+                    pass
+
 
 # =========================
 # Application wrapper
 # =========================
 class ExcelReaderApp:
     def __init__(self):
-        self.controller = None
-        self.view = None
+        self.controller: Optional[MainController] = None
+        self.view: Optional[MainView] = None
 
     def run(self):
         self.setup()
@@ -1051,3 +1058,10 @@ class ExcelReaderApp:
                 app.aboutToQuit.connect(self.controller.shutdown)
         except Exception:
             pass
+
+
+if __name__ == "__main__":
+    qt_app = QApplication(sys.argv)
+    app = ExcelReaderApp()
+    app.run()
+    sys.exit(qt_app.exec())
