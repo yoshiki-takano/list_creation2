@@ -1001,8 +1001,8 @@ class MainController:
 
         # アクセッション番号 -> 公報番号リスト
         fam_map = (
-            fam_df.groupby(col_famid)[col_pub]
-                  .apply(lambda s: sorted({p for p in s if p}))
+            fam_df.groupby(col_famid, sort=False)[col_pub]
+                  .apply(lambda s: list(dict.fromkeys([p for p in s if p])))
                   .to_dict()
         )
 
