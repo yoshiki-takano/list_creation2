@@ -17,6 +17,82 @@ from PySide6.QtCore import Qt, QAbstractTableModel, QThread, Signal
 
 
 # =========================
+# Helper functions for DWPI family parsing
+# =========================
+_date_re = re.compile(r'_(\d{8})$')  # GUID末尾のYYYYMMDD
+
+def _parse_date_yyyymmdd(record: dict) -> int:
+    """日付をYYYYMMDDの整数へ。PUBLICATION_DATE優先、なければGUID末尾を参照。"""
+    raw = record.get("PUBLICATION_DATE")
+    if raw:
+        s = str(raw).strip()
+        s8 = re.sub(r'\D', '', s)
+        if len(s8) >= 8:
+            try:
+                return int(s8[:8])
+            except Exception:
+                pass
+    guid = str(record.get("GUID") or "")
+    m = _date_re.search(guid)
+    if m:
+        try:
+            return int(m.group(1))
+        except Exception:
+            pass
+    return 0
+
+def _extract_dead_alive_map(raw: object) -> dict:
+    """Extract DEAD_ALIVE_STATUS map for JP/US/EP/CN/KR."""
+    out = {}
+    if raw is None:
+        return out
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            kk = str(k).strip().upper()
+            if kk in ("JP", "US", "EP", "CN", "KR"):
+                s = str(v or "").strip().upper()
+                if s:
+                    out[kk] = s[0]
+        return out
+    if isinstance(raw, list):
+        raw = ";".join(map(lambda x: str(x or ""), raw))
+    try:
+        txt = str(raw)
+    except Exception:
+        return out
+    s = txt.upper()
+    for m in re.findall(r"\b(JP|US|EP|CN|KR)\b\s*[:=]\s*([AID])", s):
+        out[m[0]] = m[1]
+    for m in re.findall(r"\b(JP|US|EP|CN|KR)\b\s*[\(\s]*([AID])\b", s):
+        if m[0] not in out:
+            out[m[0]] = m[1]
+    if not out:
+        parts = re.split(r"[,;]", s)
+        for p in parts:
+            mm = re.search(r"\b(JP|US|EP|CN|KR)\b.*?([AID])", p)
+            if mm:
+                out[mm.group(1)] = mm.group(2)
+    return out
+
+def _classify_five_offices_status(status_map: dict) -> tuple:
+    """五庁（JP,US,EP,CN,KR）について、(有効, 失効, その他)を判定。"""
+    target = ("JP", "US", "EP", "CN", "KR")
+    seen = []
+    for k in target:
+        v = status_map.get(k)
+        if v:
+            seen.append(v.upper())
+    if not seen:
+        return (0, 0, 1)
+    sset = set(seen)
+    if sset.issubset({"A", "I"}):
+        return (1, 0, 0)
+    if sset.issubset({"D"}):
+        return (0, 1, 0)
+    return (0, 0, 1)
+
+
+# =========================
 # DataFrame <-> Qt Model
 # =========================
 class PandasModel(QAbstractTableModel):
@@ -468,6 +544,8 @@ class MainController:
 
         # 内部状態
         self._need_family: bool = False
+        self._need_family_split: bool = False  # ★ 五庁分類フラグ
+        self._need_family_dwpi_only: bool = False  # ★ DWPI ファミリーメンバーチェックの状態
         self._final_after_first: Optional[pd.DataFrame] = None
         self._api_worker: Optional[ApiWorker] = None
         self._fam_worker: Optional[ApiWorker] = None
@@ -590,7 +668,10 @@ class MainController:
             "dwpi_family": options["dwpi_family"],  # ★
         }
         optional_selected_keys = [k for k, v in optional_selected_flags.items() if v]
-        self._need_family = optional_selected_flags.get("dwpi_family", False)
+        self._need_family_dwpi_only = optional_selected_flags.get("dwpi_family", False)  # ★ 元々の DWPI ファミリーメンバーチェック状態を保存
+        self._need_family_split = "valid_family_5offices" in standard_selected_keys  # ★ 五庁分類フラグ
+        # ★ 五庁分類が ON なら、DWPI ファミリーメンバーのチェックの有無に関わらずファミリー取得
+        self._need_family = self._need_family_dwpi_only or self._need_family_split
 
         # 2) 左側（ローカル）DF のひな形（index=pubs）
         left = pd.DataFrame(index=pubs)
@@ -620,6 +701,9 @@ class MainController:
 
             # (c) pending：列だけ（空）
             if key in self.PENDING_KEYS:
+                if key == "valid_family_5offices":
+                    # 五庁分類モード：この列は出力しない（代わりに3列を出力）
+                    continue
                 left[label] = ""
                 continue
 
@@ -912,12 +996,12 @@ class MainController:
             f"DWPIファミリーメンバー取得中... 残り {len(self._fam_batches)} バッチ（今回 {len(batch)} 件）"
         )
 
-        # バッチ用ワーカー（SQL / FIELDS = ACC + PUB）
+        # バッチ用ワーカー（SQL / FIELDS = ACC + PUB + 日付 + DEAD_ALIVE_STATUS）
         self._fam_worker = ApiWorker(
             api_key=api_key,
             pub_numbers=None,
             limit=10000,
-            fields=["DWPI_ACCESSION_NUMBER", "DWPI_PUBLICATION_NUMBER"],
+            fields=["DWPI_ACCESSION_NUMBER", "DWPI_PUBLICATION_NUMBER", "PUBLICATION_DATE", "GUID", "DEAD_ALIVE_STATUS"],
             query_alg="SQL",
             query_field="DWPI_ACCESSION_NUMBER",
             query_op="IN",
@@ -985,10 +1069,14 @@ class MainController:
 
         col_famid = find_col(fam_df, "DWPI_ACCESSION_NUMBER")
         col_pub   = find_col(fam_df, "DWPI_PUBLICATION_NUMBER")
+        col_date  = find_col(fam_df, "PUBLICATION_DATE")
+        col_guid  = find_col(fam_df, "GUID")
+        col_dead  = find_col(fam_df, "DEAD_ALIVE_STATUS")
 
         fam_id_label = self.KEY_TO_LABEL["family_id"]      # "ファミリ番号"
         fam_label    = self.KEY_TO_LABEL["dwpi_family"]    # "DWPI ファミリーメンバー"
         pub_label    = self.KEY_TO_LABEL["publication_id"] # "公報番号"
+        has_valid_family_check = self._need_family_split and col_dead is not None  # ★ フラグと col_dead の両方を確認
 
         if col_famid is None or col_pub is None or fam_id_label not in final.columns:
             self.view.model_retrieval.setDataFrame(final)
@@ -999,24 +1087,112 @@ class MainController:
         fam_df[col_famid] = fam_df[col_famid].astype(str).str.strip()
         fam_df[col_pub]   = fam_df[col_pub].astype(str).str.strip().str.replace(r"_+$", "", regex=True)
 
-        # アクセッション番号 -> 公報番号リスト
-        fam_map = (
-            fam_df.groupby(col_famid, sort=False)[col_pub]
-                  .apply(lambda s: list(dict.fromkeys([p for p in s if p])))
-                  .to_dict()
-        )
+        # 日付キー列を追加（ソート用）
+        fam_df["__DATE__"] = fam_df.apply(_parse_date_yyyymmdd, axis=1)
 
-        base_has_pub = pub_label in final.columns
         sep = " | "  # ← 1セル内の連結表記を統一
-        out = []
-        for _, row in final.iterrows():
-            famid = str(row.get(fam_id_label, "")).strip()
-            pubs = fam_map.get(famid, [])
-            if base_has_pub:
-                base_pub = str(row.get(pub_label, "")).strip()
-                # pubs = [p for p in pubs if p != base_pub]  # 自分自身を除外（不要なら削除）
-            out.append(sep.join(pubs))
-        final[fam_label] = out
+        base_has_pub = pub_label in final.columns
+
+        if has_valid_family_check and col_dead:
+            # 五庁分類モード：各ファミリを3列に分生成
+            out_family = []
+            out_active = []
+            out_dead = []
+            out_other = []
+
+            for _, row in final.iterrows():
+                famid = str(row.get(fam_id_label, "")).strip()
+                grp = fam_df[fam_df[col_famid] == famid]
+                if grp.empty:
+                    out_family.append("")
+                    out_active.append("")
+                    out_dead.append("")
+                    out_other.append("")
+                    continue
+
+                # 日付昇順でソート
+                grp_sorted = grp.sort_values("__DATE__", ascending=True)
+
+                # 全公報
+                all_pubs = []
+                # 各公報を五庁バケットに分類
+                active_pubs = []
+                dead_pubs = []
+                other_pubs = []
+
+                seen = set()
+                for _, fam_row in grp_sorted.iterrows():
+                    pub = str(fam_row.get(col_pub) or "")
+                    if not pub or pub in seen:
+                        continue
+                    seen.add(pub)
+                    all_pubs.append(pub)
+
+                    # 国コード推定
+                    office = None
+                    mm = re.match(r"([A-Z]{2,3})", pub.upper())
+                    if mm:
+                        cc = mm.group(1)
+                        if cc in ("JP", "US", "EP", "CN", "KR"):
+                            office = cc
+                        else:
+                            maybe = cc[:2]
+                            if maybe in ("JP", "US", "EP", "CN", "KR"):
+                                office = maybe
+
+                    # ステータス判定
+                    raw_dead = fam_row.get(col_dead)
+                    m = _extract_dead_alive_map(raw_dead)
+                    if not m:
+                        try:
+                            s = (str(raw_dead) or "").strip().upper()
+                        except Exception:
+                            s = ""
+                        if len(s) == 1 and s in ("A", "I", "D") and office:
+                            m = {office: s}
+
+                    status = None
+                    if office and office in m:
+                        status = str(m[office]).strip().upper()[:1]
+
+                    if status in ("A", "I"):
+                        active_pubs.append(pub)
+                    elif status == "D":
+                        dead_pubs.append(pub)
+                    else:
+                        other_pubs.append(pub)
+
+                out_family.append(sep.join(all_pubs))
+                out_active.append(sep.join(active_pubs))
+                out_dead.append(sep.join(dead_pubs))
+                out_other.append(sep.join(other_pubs))
+
+            # 「DWPI ファミリーメンバー」列は、DWPI ファミリーメンバーチェックが ON の時だけ出力
+            if self._need_family_dwpi_only:
+                final[fam_label] = out_family
+            final["五庁有効"] = out_active
+            final["五庁失効"] = out_dead
+            final["その他"] = out_other
+        else:
+            # 通常モード：全家族を1列に
+            fam_map = {}
+            for acc, grp in fam_df.groupby(col_famid, sort=False):
+                grp_sorted = grp.sort_values("__DATE__", ascending=True)
+                seen = set()
+                pubs = []
+                for _, frow in grp_sorted.iterrows():
+                    p = str(frow.get(col_pub) or "")
+                    if p and p not in seen:
+                        seen.add(p)
+                        pubs.append(p)
+                fam_map[acc] = pubs
+
+            out = []
+            for _, row in final.iterrows():
+                famid = str(row.get(fam_id_label, "")).strip()
+                pubs = fam_map.get(famid, [])
+                out.append(sep.join(pubs))
+            final[fam_label] = out
 
         self.view.model_retrieval.setDataFrame(final)
         self.view.info_label.setText(
