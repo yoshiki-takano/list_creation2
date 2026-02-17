@@ -11,9 +11,116 @@ from typing import Dict, List, Optional
 from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QPushButton, QLabel, QFileDialog,
     QTableView, QTabWidget, QRadioButton, QCheckBox, QHBoxLayout, QGroupBox,
-    QSizePolicy, QGridLayout, QInputDialog, QMessageBox
+    QSizePolicy, QGridLayout, QInputDialog, QMessageBox, QSplitter,
+    QScrollArea, QFrame, QLayout
 )
-from PySide6.QtCore import Qt, QAbstractTableModel, QThread, Signal
+from PySide6.QtCore import Qt, QAbstractTableModel, QThread, Signal, QEasingCurve, QPropertyAnimation
+
+
+# =========================
+# Collapsible Section (Accordion)
+# =========================
+from PySide6.QtWidgets import QScrollArea, QFrame, QSizePolicy, QPushButton, QWidget, QVBoxLayout
+from PySide6.QtCore import Qt, QPropertyAnimation, QEasingCurve, QTimer
+
+class CollapsibleSection(QWidget):
+    """
+    タイトル行 + アニメ付きで開閉するコンテンツエリア。
+    セーフティ: sizeHintが-1を返す局面に対して高さを0に丸め、negative size警告を防止。
+    """
+    def __init__(self, title: str, parent=None, start_collapsed=False, duration=130):
+        super().__init__(parent)
+        self._duration = duration
+
+        # ヘッダ（トグル）
+        self._header = QPushButton(title)
+        self._header.setCheckable(True)
+        self._header.setChecked(not start_collapsed)
+        self._header.setStyleSheet(
+            "QPushButton { text-align: left; font-weight: 600; border: none; padding: 6px 8px; }"
+            "QPushButton:checked { color: #1f6feb; }"
+        )
+        self._header.setCursor(Qt.PointingHandCursor)
+        self._update_header_icon()
+
+        # コンテンツ（スクロール領域）
+        self._content_area = QScrollArea()
+        self._content_area.setWidgetResizable(True)
+        self._content_area.setFrameShape(QFrame.NoFrame)
+        self._content_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._content_area.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        self._content_area.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self._content_area.setMinimumHeight(0)     # ← 0 を許容
+        self._content_area.setMaximumHeight(0)     # ← 初期は0で安定
+
+        self._content = QWidget()
+        self._content.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self._content.setContentsMargins(0, 0, 0, 0)
+        self._content_area.setWidget(self._content)
+
+        # 高さアニメ
+        self._anim = QPropertyAnimation(self._content_area, b"maximumHeight", self)
+        self._anim.setDuration(self._duration)
+        self._anim.setEasingCurve(QEasingCurve.InOutCubic)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+        lay.addWidget(self._header)
+        lay.addWidget(self._content_area)
+
+        self._header.toggled.connect(self._on_toggled)
+
+        # 初期状態の高さをイベントループ後に反映（sizeHint安定化）
+        QTimer.singleShot(0, lambda: self._update_content_height(animate=False, force_state=not start_collapsed))
+
+    def setContentLayout(self, layout):
+        """内部のコンテンツレイアウトを設定（QGridLayout/QVBoxLayout等）。"""
+        old = self._content.layout()
+        if old:
+            QWidget().setLayout(old)
+        self._content.setLayout(layout)
+
+        # レイアウト適用後に高さ更新（イベントループ後にもう一度）
+        self._update_content_height(animate=False)
+        QTimer.singleShot(0, lambda: self._update_content_height(animate=False))
+
+    def _on_toggled(self, checked: bool):
+        self._update_header_icon()
+        # すぐ更新 + 次フレームでもう一度（高さ確定の信頼性を上げる）
+        self._update_content_height(animate=True)
+        QTimer.singleShot(0, lambda: self._update_content_height(animate=True))
+
+    def _update_header_icon(self):
+        prefix = "▼ " if self._header.isChecked() else "▶ "
+        text = self._header.text()
+        text = re.sub(r'^[▶▼]\s+', '', text)
+        self._header.setText(prefix + text)
+
+    def _safe_content_height(self) -> int:
+        """sizeHint.height() が -1 の場合は 0 に丸める。"""
+        self._content.adjustSize()
+        h = self._content.sizeHint().height()
+        if h is None or h < 0:
+            return 0
+        return int(h)
+
+    def _update_content_height(self, animate=True, force_state: bool | None = None):
+        expanded = self._header.isChecked() if force_state is None else force_state
+        h_target = self._safe_content_height() if expanded else 0
+
+        # 現在値も 0 以上へ丸める
+        current_max = self._content_area.maximumHeight()
+        if current_max is None or current_max < 0:
+            current_max = 0
+
+        if animate:
+            self._anim.stop()
+            self._anim.setStartValue(current_max)
+            self._anim.setEndValue(max(0, h_target))
+            self._anim.start()
+        else:
+            self._content_area.setMaximumHeight(max(0, h_target))
 
 
 # =========================
@@ -164,14 +271,17 @@ class MainView(QWidget):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Excel Reader")
-        self.setGeometry(100, 100, 1000, 700)
+        self.setGeometry(100, 100, 1200, 780)
 
         self.layout = QVBoxLayout(self)
         self.info_label = QLabel("Load an Excel file to display its contents.")
         self.layout.addWidget(self.info_label)
 
+        top_bar = QHBoxLayout()
         self.load_button = QPushButton("Load Excel File")
-        self.layout.addWidget(self.load_button)
+        top_bar.addWidget(self.load_button)
+        top_bar.addStretch(1)
+        self.layout.addLayout(top_bar)
 
         self.tabs = QTabWidget()
 
@@ -187,13 +297,29 @@ class MainView(QWidget):
         self.table_relevant.setModel(self.model_relevant)
         self.tabs.addTab(self.table_relevant, "Relevant")
 
-        # Tab 3: Retrieval
+        # Tab 3: Retrieval (Left Accordion / Right Result Table)
         self.retrieval_tab = QWidget()
-        r_layout = QVBoxLayout(self.retrieval_tab)
+        retrieval_outer = QVBoxLayout(self.retrieval_tab)
+        retrieval_outer.setContentsMargins(2, 2, 2, 2)
 
-        # ===== 標準項目（チェックボックス群） =====
-        standard_group = QGroupBox("標準項目")
-        grid = QGridLayout(standard_group)
+        splitter = QSplitter(Qt.Horizontal)
+
+        # ----- Left (Accordion) -----
+        left_container = QWidget()
+        left_layout = QVBoxLayout(left_container)
+        left_layout.setContentsMargins(6, 6, 6, 6)
+        left_layout.setSpacing(8)
+
+        # Retrieve ボタン（左ペイン上部に設置）
+        self.retrieval_button = QPushButton("Retrieve")
+        self.retrieval_button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        left_layout.addWidget(self.retrieval_button)
+
+        # 標準項目（チェックボックス群）
+        standard_section = CollapsibleSection("標準項目", start_collapsed=True)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(6)
         columns = 5
         standard_items = [
             ("国名コード", "country_code"),
@@ -207,7 +333,7 @@ class MainView(QWidget):
             ("優先権情報", "priority_info"),        # ← pending
             ("五庁有失効/その他ファミリ", "valid_family_5offices"),  # ← pending
             ("PDFリンク", "pdf"),                   # ← pending
-            ("法的状況", "legal_status"),           # ← pending
+            ("ステータス", "legal_status"),           # ← pending
         ]
         self.standard_checkboxes = {}
         n_items = len(standard_items)
@@ -219,24 +345,23 @@ class MainView(QWidget):
             col = idx // rows
             row = idx % rows
             grid.addWidget(cb, row, col)
-        r_layout.addWidget(standard_group)
+        standard_section.setContentLayout(grid)
+        left_layout.addWidget(standard_section)
 
-        # 上段オプション群（左：ラジオ、右：オプション）
-        top_layout = QHBoxLayout()
-        left_layout = QVBoxLayout()
-
-        # Radio group 1
-        rb_group1 = QGroupBox("出願人/権利者")
-        rb_layout1 = QVBoxLayout(rb_group1)
+        # 出願人/権利者（ラジオ）
+        rb_group1 = CollapsibleSection("出願人/権利者", start_collapsed=False)
+        rb_layout1 = QVBoxLayout()
         self.rb_name1 = QRadioButton("通常：[譲受人 - 標準化] > [譲受人/出願人] > [譲受人 - DWPI]")
         self.rb_name2 = QRadioButton("「譲受人-米国-最新」 > 「米国再譲渡-譲受人-最新」をさらに優先")
         self.rb_name1.setChecked(True)
         rb_layout1.addWidget(self.rb_name1)
         rb_layout1.addWidget(self.rb_name2)
+        rb_group1.setContentLayout(rb_layout1)
+        left_layout.addWidget(rb_group1)
 
-        # Radio group 2
-        rb_group2 = QGroupBox("タイトル")
-        rb_layout2 = QVBoxLayout(rb_group2)
+        # タイトル（ラジオ + DWPIタイトル）
+        rb_group2 = CollapsibleSection("タイトル", start_collapsed=True)
+        rb_layout2 = QVBoxLayout()
         self.rb_title1 = QRadioButton("タイトル(英語)")
         self.rb_title2 = QRadioButton("タイトル(日本語優先)")
         self.rb_title1.setChecked(True)
@@ -244,52 +369,113 @@ class MainView(QWidget):
         rb_layout2.addWidget(self.rb_title2)
         self.cb_dwpi_title = QCheckBox("DWPIタイトル")
         rb_layout2.addWidget(self.cb_dwpi_title)
-
-        left_layout.addWidget(rb_group1)
+        rb_group2.setContentLayout(rb_layout2)
         left_layout.addWidget(rb_group2)
 
-        # Optional checkboxes
-        cb_group3 = QGroupBox("オプション")
-        layout3 = QVBoxLayout(cb_group3)
-        self.cb_claim1 = QCheckBox("請求項1")             # ← pending
-        self.cb_ind_claims = QCheckBox("独立請求項")       # ← pending
-        self.cb_all_claims = QCheckBox("全請求項")         # ← pending
-        self.cb_abstract_en = QCheckBox("抄録(オリジナル)") # ← pending
-        self.cb_abstract_dwpi = QCheckBox("抄録(DWPI)")    # ← pending
-        self.cb_dwpi_family = QCheckBox("DWPI ファミリーメンバー")  # ← 表示ラベル統一
+        # オプション（2列表示）
+        cb_group3 = CollapsibleSection("オプション", start_collapsed=False)
+
+        # ← ここを QVBoxLayout から QGridLayout に変更
+        layout3 = QGridLayout()
+        layout3.setHorizontalSpacing(12)  # 列間の横スペース
+        layout3.setVerticalSpacing(6)     # 行間の縦スペース
+        layout3.setContentsMargins(4, 4, 4, 4)
+
+        # チェックボックス生成（参照は従来通り self に保持）
+        self.cb_code = QCheckBox("分類コード(CODE)")
+        self.cb_rank = QCheckBox("ランク(RANK)")
+        self.cb_memo1 = QCheckBox("コメント1(MEMO1)")
+        self.cb_memo2 = QCheckBox("コメント2(MEMO2)")
+        self.cb_dwpi_family = QCheckBox("DWPI ファミリーメンバー")
         self.cb_dsi = QCheckBox("DSI index")
+        self.cb_claim1 = QCheckBox("請求項1")              # ← pending
+        self.cb_ind_claims = QCheckBox("独立請求項")        # ← pending
+        self.cb_all_claims = QCheckBox("全請求項")          # ← pending
+        self.cb_abstract_en = QCheckBox("抄録(オリジナル)")  # ← pending
+        self.cb_abstract_dwpi = QCheckBox("抄録(DWPI)")     # ← pending
 
-        layout3.addWidget(self.cb_claim1)
-        layout3.addWidget(self.cb_ind_claims)
-        layout3.addWidget(self.cb_abstract_en)
-        layout3.addWidget(self.cb_abstract_dwpi)
-        layout3.addWidget(self.cb_dwpi_family)
-        layout3.addWidget(self.cb_dsi)
 
-        top_layout.addLayout(left_layout)
-        top_layout.addWidget(cb_group3)
-        r_layout.addLayout(top_layout)
+        # 2列で流し込み（列数は columns=2 とする）
+        widgets = [
+            self.cb_code, self.cb_rank, self.cb_memo1, self.cb_memo2,
+            self.cb_dwpi_family, self.cb_dsi,
+            self.cb_claim1, self.cb_ind_claims, self.cb_all_claims,
+            self.cb_abstract_en, self.cb_abstract_dwpi,
+        ]
+        columns = 2
+        rows = (len(widgets) + columns - 1) // columns  # 必要行数
 
-        # スクリーナ優先
-        screener_group = QGroupBox("データ取得方式")
-        screener_layout = QVBoxLayout(screener_group)
+        # 上から下へ詰め、右列に折り返す配置（読み順：左列→右列）
+        for idx, w in enumerate(widgets):
+            col = idx // rows      # 先に行を埋め切ってから列を進める（縦詰め）
+            row = idx % rows
+            layout3.addWidget(w, row, col)
+
+        cb_group3.setContentLayout(layout3)
+        left_layout.addWidget(cb_group3)
+
+        # # オプション
+        # cb_group3 = CollapsibleSection("オプション", start_collapsed=False)
+        # layout3 = QVBoxLayout()
+        # self.cb_code = QCheckBox("分類コード(CODE)")
+        # self.cb_rank = QCheckBox("ランク(RANK)")
+        # self.cb_memo1 = QCheckBox("コメント1(MEMO1)")
+        # self.cb_memo2 = QCheckBox("コメント2(MEMO2)")
+        # self.cb_claim1 = QCheckBox("請求項1")             # ← pending
+        # self.cb_ind_claims = QCheckBox("独立請求項")       # ← pending
+        # self.cb_all_claims = QCheckBox("全請求項")         # ← pending
+        # self.cb_abstract_en = QCheckBox("抄録(オリジナル)") # ← pending
+        # self.cb_abstract_dwpi = QCheckBox("抄録(DWPI)")    # ← pending
+        # self.cb_dwpi_family = QCheckBox("DWPI ファミリーメンバー")
+        # self.cb_dsi = QCheckBox("DSI index")
+        # for w in [self.cb_code, self.cb_rank, self.cb_memo1, self.cb_memo2, self.cb_claim1, self.cb_ind_claims, self.cb_all_claims,
+        #           self.cb_abstract_en, self.cb_abstract_dwpi,
+        #           self.cb_dwpi_family, self.cb_dsi]:
+        #     layout3.addWidget(w)
+        # cb_group3.setContentLayout(layout3)
+        # left_layout.addWidget(cb_group3)
+
+        # データ取得方式（スクリーナ優先）
+        screener_group = CollapsibleSection("データ取得方式", start_collapsed=True)
+        screener_layout = QVBoxLayout()
         self.cb_screener_first = QCheckBox("スクリーナ優先（読み込み済みデータを優先使用）")
-        self.cb_screener_first.setChecked(False)
+        self.cb_screener_first.setChecked(True)
         screener_layout.addWidget(self.cb_screener_first)
-        r_layout.addWidget(screener_group)
+        screener_group.setContentLayout(screener_layout)
+        left_layout.addWidget(screener_group)
 
-        # Retrieve ボタン
-        self.retrieval_button = QPushButton("Retrieve")
-        r_layout.addWidget(self.retrieval_button, alignment=Qt.AlignRight)
+        left_layout.addStretch(1)
 
-        # Retrieval 結果表示テーブル
+        left_scroll = QScrollArea()
+        left_scroll.setWidgetResizable(True)
+        left_scroll.setFrameShape(QFrame.StyledPanel)
+        left_scroll.setStyleSheet("QScrollArea { border: 1px solid #e0e0e0; border-radius: 6px; }")
+        left_scroll.setMinimumWidth(360)
+        left_scroll.setWidget(left_container)
+
+        splitter.addWidget(left_scroll)
+
+        # ----- Right (Result Table) -----
+        right_container = QWidget()
+        right_layout = QVBoxLayout(right_container)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.setSpacing(6)
+
         self.retrieval_table = QTableView()
         self.model_retrieval = PandasModel(pd.DataFrame())
         self.retrieval_table.setModel(self.model_retrieval)
         self.retrieval_table.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        r_layout.addWidget(self.retrieval_table, 1)
+        right_layout.addWidget(self.retrieval_table, 1)
 
+        splitter.addWidget(right_container)
+
+        splitter.setStretchFactor(0, 0)  # 左：固定寄り
+        splitter.setStretchFactor(1, 1)  # 右：広がる
+        splitter.setSizes([420, 800])
+
+        retrieval_outer.addWidget(splitter)
         self.tabs.addTab(self.retrieval_tab, "Retrieval")
+
         self.layout.addWidget(self.tabs)
 
         self._controller = None
@@ -317,9 +503,13 @@ class MainView(QWidget):
             "abstract_dwpi": self.cb_abstract_dwpi.isChecked(),
             "dsi": self.cb_dsi.isChecked(),
             "dwpi_title": self.cb_dwpi_title.isChecked(),
-            "dwpi_family": self.cb_dwpi_family.isChecked(),  # ★ 追加
+            "dwpi_family": self.cb_dwpi_family.isChecked(),
             "output": title_pref,
             "screener_first": self.cb_screener_first.isChecked(),
+            "code": self.cb_code.isChecked(),
+            "rank": self.cb_rank.isChecked(),
+            "memo1": self.cb_memo1.isChecked(),
+            "memo2": self.cb_memo2.isChecked(),
         }
 
     def update_ui(self, df: pd.DataFrame, filtered: pd.DataFrame = None, header_row=None, missing_cols=None):
@@ -355,28 +545,28 @@ class MainView(QWidget):
 # =========================
 _ASIAN_RE = re.compile(
     r'['
-    r'\u2E80-\u2EFF'   # CJK Radicals Supplement
-    r'\u3000-\u303F'   # CJK Symbols and Punctuation
-    r'\u31C0-\u31EF'   # CJK Strokes
-    r'\u3400-\u4DBF'   # CJK Unified Ideographs Extension A
-    r'\u4E00-\u9FFF'   # CJK Unified Ideographs
-    r'\uF900-\uFAFF'   # CJK Compatibility Ideographs
-    r'\U00020000-\U0002A6DF'  # CJK Ext B
-    r'\U0002A700-\U0002B73F'  # CJK Ext C
-    r'\U0002B740-\U0002B81F'  # CJK Ext D
-    r'\U0002B820-\U0002CEAF'  # CJK Ext E
-    r'\U0002CEB0-\U0002EBEF'  # CJK Ext F
-    r'\U00030000-\U0003134F'  # CJK Ext G
-    r'\U00031350-\U000323AF'  # CJK Ext H
-    r'\u3040-\u309F'   # Hiragana
-    r'\u30A0-\u30FF'   # Katakana
-    r'\u31F0-\u31FF'   # Katakana Phonetic Extensions
-    r'\uFF66-\uFF9F'   # Halfwidth Katakana
-    r'\u1100-\u11FF'   # Hangul Jamo
-    r'\u3130-\u318F'   # Hangul Compatibility Jamo
-    r'\uA960-\uA97F'   # Hangul Jamo Extended-A
-    r'\uAC00-\uD7AF'   # Hangul Syllables
-    r'\uD7B0-\uD7FF'   # Hangul Jamo Extended-B
+    r'\u2E80-\u2EFF'
+    r'\u3000-\u303F'
+    r'\u31C0-\u31EF'
+    r'\u3400-\u4DBF'
+    r'\u4E00-\u9FFF'
+    r'\uF900-\uFAFF'
+    r'\U00020000-\U0002A6DF'
+    r'\U0002A700-\U0002B73F'
+    r'\U0002B740-\U0002B81F'
+    r'\U0002B820-\U0002CEAF'
+    r'\U0002CEB0-\U0002EBEF'
+    r'\U00030000-\U0003134F'
+    r'\U00031350-\U000323AF'
+    r'\u3040-\u309F'
+    r'\u30A0-\u30FF'
+    r'\u31F0-\u31FF'
+    r'\uFF66-\uFF9F'
+    r'\u1100-\u11FF'
+    r'\u3130-\u318F'
+    r'\uA960-\uA97F'
+    r'\uAC00-\uD7AF'
+    r'\uD7B0-\uD7FF'
     r']'
 )
 _LATIN_PRESENT_RE = re.compile(r'[A-Za-z\u00C0-\u024F]')
@@ -434,8 +624,7 @@ class ApiWorker(QThread):
         self.timeout = timeout
 
     def run(self):
-        # 末尾スラッシュなし
-        API_URL = "https://api.clarivate.com/patents/search"
+        API_URL = "https://api.clarivate.com/patents/search/"
 
         headers = {
             "accept": "application/json",
@@ -508,15 +697,19 @@ class MainController:
         "priority_info": "優先権情報", # pending
         "valid_family_5offices": "五庁有失効/その他ファミリ",  # pending
         "pdf": "PDFリンク",            # pending
-        "legal_status": "法的状況",     # pending
+        "legal_status": "ステータス",     # pending
         # options
+        "code": "分類コード(CODE)",
+        "rank": "ランク(RANK)",
+        "memo1": "コメント1(MEMO1)",
+        "memo2": "コメント2(MEMO2)",
         "claim1": "請求項1",           # pending
         "ind_claims": "独立請求項",     # pending
         "all_claims": "全請求項",       # pending
         "abstract_en": "抄録(オリジナル)",  # pending
         "abstract_dwpi": "抄録(DWPI)",      # pending
         "dwpi_title": "DWPIタイトル",
-        "dwpi_family": "DWPI ファミリーメンバー",  # ← 統一
+        "dwpi_family": "DWPI ファミリーメンバー",
         "dsi": "DSI index",
     }
 
@@ -533,7 +726,8 @@ class MainController:
     # pending 項目（列だけ作成）
     PENDING_KEYS = {
         "pub_no", "reg_no", "patent_class", "priority_info", "valid_family_5offices",
-        "pdf", "legal_status", "claim1", "ind_claims", "abstract_en", "abstract_dwpi"
+        "pdf", "legal_status", "claim1", "ind_claims", "abstract_en", "abstract_dwpi",
+        "code", "rank", "memo1", "memo2",
     }
 
     def __init__(self, view: MainView):
@@ -544,8 +738,8 @@ class MainController:
 
         # 内部状態
         self._need_family: bool = False
-        self._need_family_split: bool = False  # ★ 五庁分類フラグ
-        self._need_family_dwpi_only: bool = False  # ★ DWPI ファミリーメンバーチェックの状態
+        self._need_family_split: bool = False  # 五庁分類フラグ
+        self._need_family_dwpi_only: bool = False  # 「DWPI ファミリーメンバー」チェック状態
         self._final_after_first: Optional[pd.DataFrame] = None
         self._api_worker: Optional[ApiWorker] = None
         self._fam_worker: Optional[ApiWorker] = None
@@ -573,7 +767,7 @@ class MainController:
             "出願番号",
             "出願日",
             "公報発行日",
-            "DWPI ファミリーメンバー",  # ← 表示名と一致
+            "DWPI ファミリーメンバー",
         ]
 
     # -------------------
@@ -668,10 +862,9 @@ class MainController:
             "dwpi_family": options["dwpi_family"],  # ★
         }
         optional_selected_keys = [k for k, v in optional_selected_flags.items() if v]
-        self._need_family_dwpi_only = optional_selected_flags.get("dwpi_family", False)  # ★ 元々の DWPI ファミリーメンバーチェック状態を保存
-        self._need_family_split = "valid_family_5offices" in standard_selected_keys  # ★ 五庁分類フラグ
-        # ★ 五庁分類が ON なら、DWPI ファミリーメンバーのチェックの有無に関わらずファミリー取得
-        self._need_family = self._need_family_dwpi_only or self._need_family_split
+        self._need_family_dwpi_only = optional_selected_flags.get("dwpi_family", False)  # ★
+        self._need_family_split = "valid_family_5offices" in standard_selected_keys  # ★
+        self._need_family = self._need_family_dwpi_only or self._need_family_split  # ★
 
         # 2) 左側（ローカル）DF のひな形（index=pubs）
         left = pd.DataFrame(index=pubs)
@@ -718,7 +911,7 @@ class MainController:
                     "priority_info": "優先権情報",
                     "valid_family_5offices": "五庁有失効/その他ファミリ",
                     "pdf": "PDFリンク",
-                    "legal_status": "法的状況",
+                    "legal_status": "ステータス",
                 }.get(key)
                 used_local = False
                 if candidate_local and candidate_local in local_by_pub.columns:
@@ -869,7 +1062,7 @@ class MainController:
 
         if pub_field is None:
             # マージ不可：API の生結果表示
-            self.view.model_retrieval.setDataFrame(df_api)
+            self.view.model_retrieval.setDataFrame(df_api.reset_index(drop=True))
             self.view.info_label.setText(f"取得完了: {len(df_api)} レコードを表示しました（公報番号でのマージ不可）。")
             self._api_worker = None
             return
@@ -1076,7 +1269,7 @@ class MainController:
         fam_id_label = self.KEY_TO_LABEL["family_id"]      # "ファミリ番号"
         fam_label    = self.KEY_TO_LABEL["dwpi_family"]    # "DWPI ファミリーメンバー"
         pub_label    = self.KEY_TO_LABEL["publication_id"] # "公報番号"
-        has_valid_family_check = self._need_family_split and col_dead is not None  # ★ フラグと col_dead の両方を確認
+        has_valid_family_check = self._need_family_split and col_dead is not None
 
         if col_famid is None or col_pub is None or fam_id_label not in final.columns:
             self.view.model_retrieval.setDataFrame(final)
@@ -1090,7 +1283,7 @@ class MainController:
         # 日付キー列を追加（ソート用）
         fam_df["__DATE__"] = fam_df.apply(_parse_date_yyyymmdd, axis=1)
 
-        sep = " | "  # ← 1セル内の連結表記を統一
+        sep = " | "  # ← 1セル内の連結表記
         base_has_pub = pub_label in final.columns
 
         if has_valid_family_check and col_dead:
@@ -1172,7 +1365,7 @@ class MainController:
                 final[fam_label] = out_family
             final["五庁有効"] = out_active
             final["五庁失効"] = out_dead
-            final["その他"] = out_other
+            final["その他ファミリ"] = out_other
         else:
             # 通常モード：全家族を1列に
             fam_map = {}
