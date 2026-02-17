@@ -384,23 +384,24 @@ class MainView(QWidget):
         # チェックボックス生成（参照は従来通り self に保持）
         self.cb_code = QCheckBox("分類コード(CODE)")
         self.cb_rank = QCheckBox("ランク(RANK)")
+        self.cb_other = QCheckBox("その他(OTHER)")
         self.cb_memo1 = QCheckBox("コメント1(MEMO1)")
         self.cb_memo2 = QCheckBox("コメント2(MEMO2)")
         self.cb_dwpi_family = QCheckBox("DWPI ファミリーメンバー")
-        self.cb_dsi = QCheckBox("DSI index")
         self.cb_claim1 = QCheckBox("請求項1")              # ← pending
         self.cb_ind_claims = QCheckBox("独立請求項")        # ← pending
         self.cb_all_claims = QCheckBox("全請求項")          # ← pending
         self.cb_abstract_en = QCheckBox("抄録(オリジナル)")  # ← pending
         self.cb_abstract_dwpi = QCheckBox("抄録(DWPI)")     # ← pending
+        self.cb_dsi = QCheckBox("DSI index")
 
 
         # 2列で流し込み（列数は columns=2 とする）
         widgets = [
-            self.cb_code, self.cb_rank, self.cb_memo1, self.cb_memo2,
-            self.cb_dwpi_family, self.cb_dsi,
+            self.cb_code, self.cb_rank, self.cb_other, self.cb_memo1, self.cb_memo2,
+            self.cb_dwpi_family, 
             self.cb_claim1, self.cb_ind_claims, self.cb_all_claims,
-            self.cb_abstract_en, self.cb_abstract_dwpi,
+            self.cb_abstract_en, self.cb_abstract_dwpi, self.cb_dsi,
         ]
         columns = 2
         rows = (len(widgets) + columns - 1) // columns  # 必要行数
@@ -479,11 +480,26 @@ class MainView(QWidget):
         self.layout.addWidget(self.tabs)
 
         self._controller = None
+        # self._retrieve_connected = False  # ← ガード用フラグを追加
+        self._old_on_retrieve = None  # ← 直前に接続していたスロットを覚えておく
 
     def set_controller(self, controller):
         self._controller = controller
+
+        # 直前のスロットが残っていればピンポイントで切断（空撃ちしない）
+        if self._old_on_retrieve is not None:
+            try:
+                self.retrieval_button.clicked.disconnect(self._old_on_retrieve)
+            except (TypeError, RuntimeError):
+                # 既に切れている／接続なし等は無視
+                pass
+            finally:
+                self._old_on_retrieve = None
+
+        # あらためて 1 回だけ接続
         if hasattr(controller, "on_retrieve"):
             self.retrieval_button.clicked.connect(controller.on_retrieve)
+            self._old_on_retrieve = controller.on_retrieve
 
     def get_file_path(self):
         options = QFileDialog.Options()
@@ -508,6 +524,7 @@ class MainView(QWidget):
             "screener_first": self.cb_screener_first.isChecked(),
             "code": self.cb_code.isChecked(),
             "rank": self.cb_rank.isChecked(),
+            "other": self.cb_other.isChecked(),
             "memo1": self.cb_memo1.isChecked(),
             "memo2": self.cb_memo2.isChecked(),
         }
@@ -684,6 +701,26 @@ class ApiWorker(QThread):
 # Main Controller
 # =========================
 class MainController:
+    def _apply_column_order(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        取得できた列だけを対象に、指定順に並べ替える。
+        指定外の列は順序を崩さず末尾へ回す。
+        """
+        desired_order = [
+            "国名コード","ファミリ番号","公報番号","PDFリンク","ステータス","DSI index",
+            "分類コード(CODE)","ランク(RANK)","その他(OTHER)","コメント1(MEMO1)","コメント2(MEMO2)",
+            "公開番号","公開日","登録番号","出願番号","出願日",
+            "出願人/権利者","タイトル(英語)","タイトル(日本語優先)","DWPIタイトル",
+            "特許分類","優先権情報",
+            "DWPI ファミリーメンバー", "五庁有効", "五庁失効", "その他ファミリ",
+            "請求項1","独立請求項","全請求項","抄録(オリジナル)","抄録(DWPI)",
+        ]
+        # 取得できた列のみ拾う
+        existing = [c for c in desired_order if c in df.columns]
+        # 指定に無い列は元の順序を保持して末尾へ
+        rest = [c for c in df.columns if c not in existing]
+        return df[existing + rest]
+
     # ---- 固定マッピング（仕様） ----
     KEY_TO_LABEL: Dict[str, str] = {
         "country_code": "国名コード",
@@ -695,12 +732,13 @@ class MainController:
         "app_date": "出願日",
         "patent_class": "特許分類",    # pending
         "priority_info": "優先権情報", # pending
-        "valid_family_5offices": "五庁有失効/その他ファミリ",  # pending
+        "valid_family_5offices": "五庁有失効/その他ファミリ",  
         "pdf": "PDFリンク",            # pending
         "legal_status": "ステータス",     # pending
         # options
         "code": "分類コード(CODE)",
         "rank": "ランク(RANK)",
+        "other": "その他(OTHER)",
         "memo1": "コメント1(MEMO1)",
         "memo2": "コメント2(MEMO2)",
         "claim1": "請求項1",           # pending
@@ -723,18 +761,27 @@ class MainController:
         "dsi": "DSI_STRENGTH_INDEX",
     }
 
+    LOCAL_OPTIONALS_FROM_RELEVANT: Dict[str, tuple[str, str]] = {
+        # UIキー      (Excel列名,                出力列ラベル = 表示名)
+        "code":  ("CODE",  "分類コード(CODE)"),
+        "rank":  ("RANK",  "ランク(RANK)"),
+        "other": ("OTHER", "その他(OTHER)"),
+        "memo1": ("MEMO1", "コメント1(MEMO1)"),
+        "memo2": ("MEMO2", "コメント2(MEMO2)"),
+    }
+
     # pending 項目（列だけ作成）
     PENDING_KEYS = {
-        "pub_no", "reg_no", "patent_class", "priority_info", "valid_family_5offices",
+        "pub_no", "reg_no", "patent_class", "priority_info", 
         "pdf", "legal_status", "claim1", "ind_claims", "abstract_en", "abstract_dwpi",
-        "code", "rank", "memo1", "memo2",
+        # "valid_family_5offices",
     }
 
     def __init__(self, view: MainView):
         self.view = view
-        self.view.set_controller(self)
+        #self.view.set_controller(self)
         self.view.load_button.clicked.connect(self.load_excel_file)
-        self.view.retrieval_button.clicked.connect(self.on_retrieve)
+        # self.view.retrieval_button.clicked.connect(self.on_retrieve)
 
         # 内部状態
         self._need_family: bool = False
@@ -762,6 +809,7 @@ class MainController:
             "DWPI アクセッション番号",
             "公報番号",
             "PDF コピー",
+            "CODE", "RANK", "OTHER", "MEMO1", "MEMO2",
             "譲受人/出願人",
             "タイトル (英語)",
             "出願番号",
@@ -871,6 +919,31 @@ class MainController:
 
         # Excel ローカル辞書（公報番号でユニーク化）
         local_by_pub = df.drop_duplicates(subset=pubcol).set_index(pubcol)
+
+        # <<< ここから追加：CODE/RANK/OTHER/MEMO1/MEMO2 は「スクリーナ優先」に関係なく常に Excel から埋める >>>        
+        def _find_col_case_insensitive(df: pd.DataFrame, target: str) -> Optional[str]:
+            target_u = target.strip().upper()
+            for c in df.columns:
+                if str(c).strip().upper() == target_u:
+                    return c
+            return None
+
+        for opt_key, (src_col, out_label) in self.LOCAL_OPTIONALS_FROM_RELEVANT.items():
+            if options.get(opt_key, False):
+                src = _find_col_case_insensitive(local_by_pub, src_col) or src_col
+                if src in local_by_pub.columns:
+                    left[out_label] = local_by_pub[src].reindex(pubs)
+                else:
+                    left[out_label] = ""
+        # for opt_key, (src_col, out_label) in self.LOCAL_OPTIONALS_FROM_RELEVANT.items():
+        #     if options.get(opt_key, False):  # チェックボックスがONのとき
+        #         if src_col in local_by_pub.columns:
+        #             # RelevantのExcel列からそのまま持ってくる（公報番号で整列）
+        #             left[out_label] = local_by_pub[src_col].reindex(pubs)
+        #         else:
+        #             # 列がなければ空列を作る（列ヘッダだけ出す）
+        #             left[out_label] = ""
+        # >>> 追加ここまで
 
         # API で取得すべきフィールド集合
         api_fields_needed: set[str] = set()
@@ -1154,6 +1227,7 @@ class MainController:
             return
 
         # 2回目不要ならここで確定
+        final = self._apply_column_order(final)  # ← 追加
         self.view.model_retrieval.setDataFrame(final)
         self.view.info_label.setText(f"取得完了: {len(final)} レコード（ローカルとAPIをマージ）。")
 
@@ -1239,7 +1313,11 @@ class MainController:
         self._run_next_family_batch(self._api_key)
 
     def _finish_family_batches(self):
-        """全バッチの結果を集計し、DWPI ファミリーメンバー列を形成して表示。"""
+        """全バッチの結果を集計し、DWPI ファミリーメンバー列を形成して表示。"""   
+        # --- ① 安全のための初期化（未バインド防止） ---
+        has_valid_family_check = False
+        col_dead = None
+
         final = self._final_after_first.copy() if self._final_after_first is not None else pd.DataFrame()
         if final.empty:
             self.view.model_retrieval.setDataFrame(final)
@@ -1269,7 +1347,10 @@ class MainController:
         fam_id_label = self.KEY_TO_LABEL["family_id"]      # "ファミリ番号"
         fam_label    = self.KEY_TO_LABEL["dwpi_family"]    # "DWPI ファミリーメンバー"
         pub_label    = self.KEY_TO_LABEL["publication_id"] # "公報番号"
-        has_valid_family_check = self._need_family_split and col_dead is not None
+        has_valid_family_check = bool(self._need_family_split and col_dead is not None)
+
+        print(f"[DEBUG] need_family_split={self._need_family_split}, need_family_dwpi_only={self._need_family_dwpi_only}")
+        print(f"[DEBUG] has_valid_family_check={has_valid_family_check}, col_dead_present={col_dead is not None}")   
 
         if col_famid is None or col_pub is None or fam_id_label not in final.columns:
             self.view.model_retrieval.setDataFrame(final)
@@ -1387,6 +1468,7 @@ class MainController:
                 out.append(sep.join(pubs))
             final[fam_label] = out
 
+        final = self._apply_column_order(final)  # ← 追加
         self.view.model_retrieval.setDataFrame(final)
         self.view.info_label.setText(
             f"取得完了: {len(final)} レコード（DWPI ファミリーメンバー付加済み、{len(self._fam_rows_accum)} 件集計）。"
