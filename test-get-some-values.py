@@ -670,18 +670,8 @@ def extract_first_claim_texts_from_xml(xml_text_escaped: str) -> list[str]:
         # t = _normalize_leading_number(t)
         return [t] if t else []
 
-    out: list[str] = []
-    # def _cleanup_body(raw: str) -> str:
-    #     t = str(raw)
-    #     # 1) ★ 数字の途中改行を先に連結（例: "1 \r\n 0." → "10."）
-    #     t = re.sub(r'(?<=\d)\s*\r?\n\s*(?=\d)', '', t)
-    #     # 2) 残りの改行はスペースに畳む
-    #     t = re.sub(r"\s*\n\s*", " ", t)
-    #     t = re.sub(r"\s{2,}", " ", t).strip()
-    #     t = re.sub(r"\(([A-Z]{1,3})\s+(\d+)\.", r"(\1\2.", t)
-    #     t = re.sub(r"\((CA-)\s+(\d+)\.", r"(\1\2.", t, flags=re.IGNORECASE)
-    #     t = re.sub(r"([(\-A-Za-z])\s+(\d+)\.", r"\1\2.", t)
-    #     return t
+    # out: list[str] = []
+
 
     def _cleanup_body(raw: str) -> str:
     # -     t = re.sub(r"\s*\n\s*", " ", raw)
@@ -698,18 +688,41 @@ def extract_first_claim_texts_from_xml(xml_text_escaped: str) -> list[str]:
         t = re.sub(r"([\-A-Za-z])\s+(\d+)\.", r"\1\2.", t)
         return t
 
-    # 要素優先（見つからない場合のみ全文分割）
-    for el in root.findall(".//tsxm:claim-text | .//tsxm:claim | .//tsxm:clm", NS):
-        num  = el.get("num") or el.get("n") or el.get("id")
+    # # 要素優先（見つからない場合のみ全文分割）
+    # for el in root.findall(".//tsxm:claim-text | .//tsxm:claim | .//tsxm:clm", NS):
+    #     num  = el.get("num") or el.get("n") or el.get("id")
+    #     text = "".join(el.itertext())
+    #     text = _cleanup_body(text)
+    #     if num and not text.startswith(num):
+    #         text = f"{num}. {text}"
+    #     # text = _normalize_leading_number(text)
+    #     if text:
+    #         out.append(text)
+    out: list[str] = []
+    # ★ tsip:claimTsxm も明示的に対象にする
+    tags = ("tsxm:claim-text", "tsxm:claim", "tsxm:clm", "tsip:claimTsxm")
+    elements = []
+    for tg in tags:
+        elements.extend(root.findall(f".//{tg}", NS))
+
+    for el in elements:
+        # 可能な限り 'num' を使い、無ければ tsip:no、id 末尾などから補完
+        num = el.get("num") or el.get("n") or el.get("id")
+        if not num:
+            num = el.get(f"{{{NS['tsip']}}}no")  # tsip:no
+        if num and not num.isdigit():
+            # 例: id="CLM-00015" → "15"
+            m = re.search(r"(\d{1,3})$", str(num))
+            num = m.group(1) if m else ""
+
         text = "".join(el.itertext())
-        text = _cleanup_body(text)
-        if num and not text.startswith(num):
+        text = _cleanup_body(text)  # 改行・不可視空白の整形
+        if num and not text.lstrip().startswith(str(num)):
             text = f"{num}. {text}"
-        # text = _normalize_leading_number(text)
         if text:
             out.append(text)
 
-    if not out:
+    if not out: # 要素が全く拾えない特殊ケースのみ旧フォールバックへ
         base = "".join(root.itertext())
         base = _cleanup_body(base)
         # 偽見出し抑止つき分割（"<" は参照しない）
@@ -725,15 +738,21 @@ def extract_first_claim_texts_from_xml(xml_text_escaped: str) -> list[str]:
 # ★ 新規：XML/プレーン統合抽出（1件→配列）
 # =========================================================
 def _extract_from_xml_or_plain(s: str) -> list[str]:
+#     s = "" if s is None else str(s)
+#     # if "<" in s:
+#     # if "&lt;" in s:
+#     # ★ 判定は実体 "<" 基準に統一（test_claim_get.py と同じ）
+#     if "<" in s:        
+#         return extract_first_claim_texts_from_xml(s)
+# # -     t = html.unescape(s)
+# # -     t = re.sub(r"\s*\n\s*", " ", t)
+#     t = html.unescape(s)
     s = "" if s is None else str(s)
-    # if "<" in s:
-    # if "&lt;" in s:
-    # ★ 判定は実体 "<" 基準に統一（test_claim_get.py と同じ）
-    if "<" in s:        
-        return extract_first_claim_texts_from_xml(s)
-# -     t = html.unescape(s)
-# -     t = re.sub(r"\s*\n\s*", " ", t)
-    t = html.unescape(s)
+    # ★ 先にアンエスケープしてから "<" 判定（←ここが肝）
+    s_unesc = html.unescape(s)
+    if "<" in s_unesc:
+        return extract_first_claim_texts_from_xml(s_unesc)
+    t = s_unesc
     # 1) ★ 数字の途中改行を先に連結（例: "1 \r\n 0." → "10." / "12 \n 3)" → "123)"）
     # t = re.sub(r'(?<=\d)\s*\r?\n\s*(?=\d)', '', t)
     t = re.sub(r'(?<=\d)\s*(?:\r?\n|\\r?\\n)\s*(?=\d)', '', t)
@@ -1756,41 +1775,41 @@ def main():
 
     # 1) 公開番号で最初の検索
     initial_pub_numbers = [
-        # "US20130215948A1",
-        # "JP2010157215A",
-        # "JP2005135453A",
-        # "JP04723178B2", 
-        # "CN110831930B",
-        # "CN114206847B",
-        # "CN114949229A",
-        # "CN110831930B","CN114206847B","CN114949229A","CN115487297A","CN115612563A",
-        # "CN116440156A","CN117120048A","CN117561083A","CN117580477A","CN118215503A",
-        # "CN118453493A","CN118475346A","CN118649180A","CN118812481A","CN119997937A",
-        # "JP07175431B1","JP07248836B2","JP07273235B2","JP07320113B2","JP07589393B2",
-        # "JP2023011735A","JP2023099107A","JP2023110041A","JP2023153926A","JP2023514396A",
-        # "JP2023550838A","JP2024097963A","JP2024147549A","JP2024152702A","JP2024152703A",
-        # "JP2024505517A","JP2024533395A","JP2024539198A","JP2025024083A","JP2025502601A",
-        # "US7910751B2","US8507688B2","US10208010B2","US10350232B1","US10940132B2",
-        # "US10973913B2","US11931412B2","US12286414B2","US20220023213A1","US20220031739A1",
-        # "US20220079928A1","US20220370404A1","US20230037121A1","US20230105693A1",
-        # "US20230140895A1","US20240050512A1","US20240180827A1","US20240270675A1",
-        # "US20240408083A1","US20250032500A1","US20250064725A1",
+        "US20130215948A1",
+        "JP2010157215A",
+        "JP2005135453A",
+        "JP04723178B2", 
+        "CN110831930B",
+        "CN114206847B",
+        "CN114949229A",
+        "CN110831930B","CN114206847B","CN114949229A","CN115487297A","CN115612563A",
+        "CN116440156A","CN117120048A","CN117561083A","CN117580477A","CN118215503A",
+        "CN118453493A","CN118475346A","CN118649180A","CN118812481A","CN119997937A",
+        "JP07175431B1","JP07248836B2","JP07273235B2","JP07320113B2","JP07589393B2",
+        "JP2023011735A","JP2023099107A","JP2023110041A","JP2023153926A","JP2023514396A",
+        "JP2023550838A","JP2024097963A","JP2024147549A","JP2024152702A","JP2024152703A",
+        "JP2024505517A","JP2024533395A","JP2024539198A","JP2025024083A","JP2025502601A",
+        "US7910751B2","US8507688B2","US10208010B2","US10350232B1","US10940132B2",
+        "US10973913B2","US11931412B2","US12286414B2","US20220023213A1","US20220031739A1",
+        "US20220079928A1","US20220370404A1","US20230037121A1","US20230105693A1",
+        "US20230140895A1","US20240050512A1","US20240180827A1","US20240270675A1",
+        "US20240408083A1","US20250032500A1","US20250064725A1",
         "US20250120918A1",
-        # "US20250134808A1","US20250134854A1","US20250161500A1","WO2023208882A1","WO2024025497A1"
+        "US20250134808A1","US20250134854A1","US20250161500A1","WO2023208882A1","WO2024025497A1",
 
-        # "US20140360270A1",
-        # "US20180335329A1",
-        # "US20190011299A1",
-        # "US20190331642A1",
-        # "US20190368907A1",
-        # "US20200096372A1",
-        # "DE102019124457A1",
-        # "US20210102825A1",
-        # "DE202021103867U1",
-        # "DE202020105377U1",
-        # "US20220187251A1",
-        # "US20220196601A1",
-        # "US20250162236A1"
+        "US20140360270A1",
+        "US20180335329A1",
+        "US20190011299A1",
+        "US20190331642A1",
+        "US20190368907A1",
+        "US20200096372A1",
+        "DE102019124457A1",
+        "US20210102825A1",
+        "DE202021103867U1",
+        "DE202020105377U1",
+        "US20220187251A1",
+        "US20220196601A1",
+        "US20250162236A1",
     ]
 
     # Phase 1（軽量フィールドのみ取得）
