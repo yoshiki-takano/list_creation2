@@ -10,6 +10,7 @@ import pathlib  # 任意：保存先パスを安全に扱いたい場合
 import time
 import html  # ← 追加：タグのアンエスケープで使用
 import xml.etree.ElementTree as ET  # ★ 追加：XMLパース
+from xml.sax.saxutils import escape as xml_escape
 
 VERBOSE = True  # 途中経過を出したい時は True
 
@@ -103,6 +104,22 @@ def _cleanup_body(s: str) -> str:
 #     return t
 
 # ─────────────────────────────────────────────────────────────────────────────
+# タグ専用アンエスケープ（&amp; は展開しない：XMLテキストを壊さない）
+# ─────────────────────────────────────────────────────────────────────────────
+def _safe_unescape_tags(s: str) -> str:
+    """
+    &lt; と &gt; だけを実体参照から復元し、&amp; はそのまま残す。
+    """
+    if s is None:
+        return ""
+    t = str(s)
+    # 先に制御文字（XML NG）を潰す：\x00-\x08,\x0B,\x0C,\x0E-\x1F
+    t = re.sub(r"[\x00-\x08\x0B\x0C\x0E-\x1F]", " ", t)
+    # タグ括弧のみ復元
+    t = t.replace("&lt;", "<").replace("&gt;", ">")
+    return t
+
+# ─────────────────────────────────────────────────────────────────────────────
 # 番号の正規化・重複ヘッダ除去・XMLパース補助
 # ─────────────────────────────────────────────────────────────────────────────
 def _norm_number(num: str) -> str:
@@ -133,20 +150,40 @@ def _rm_duplicate_leading_number(text: str, num: str) -> str:
 
 def _parse_fragment_as_root(xml_or_fragment: str) -> ET.Element:
     """
-    エスケープ解除済みの XML 断片を <root> に包んで ElementTree に渡す。
-    tsip/tsxm の NS を必ず宣言（CLAIMS サンプルの実データを考慮）。
+    1) タグ専用アンエスケープで < と > のみ復元（& はそのまま）
+    2) XML NG の制御文字を除去
+    3) <root> でラップして fromstring
+    4) 失敗時はタグを剥がしてテキストのみを xml_escape して包み直す
     """
-    frag = xml_or_fragment if xml_or_fragment is not None else ""
+    frag = _safe_unescape_tags(xml_or_fragment or "")
     wrapped = (
         f"<root xmlns:tsip='{NS['tsip']}' xmlns:tsxm='{NS['tsxm']}' "
-        f"xmlns='{NS['tsxm']}'>"
-        f"{frag}</root>"
+        f"xmlns='{NS['tsxm']}'>{frag}</root>"
     )
     try:
         return ET.fromstring(wrapped)
     except ET.ParseError:
-        # どうしてもパースできない場合はタグを剥がして返す（最後の保険）
-        return ET.fromstring(f"<root>{re.sub(r'<[^>]+>', '', frag)}</root>")
+        # タグを削除してテキスト化 → XMLエスケープ → 実タグ <root> で包む
+        text_only = re.sub(r"<[^>]+>", " ", frag)
+        text_only = _cleanup_body(text_only)
+        safe = xml_escape(text_only)  # &,<,> をエスケープ
+        return ET.fromstring(f"<root>{safe}</root>")
+
+    # """
+    # エスケープ解除済みの XML 断片を <root> に包んで ElementTree に渡す。
+    # tsip/tsxm の NS を必ず宣言（CLAIMS サンプルの実データを考慮）。
+    # """
+    # frag = xml_or_fragment if xml_or_fragment is not None else ""
+    # wrapped = (
+    #     f"<root xmlns:tsip='{NS['tsip']}' xmlns:tsxm='{NS['tsxm']}' "
+    #     f"xmlns='{NS['tsxm']}'>"
+    #     f"{frag}</root>"
+    # )
+    # try:
+    #     return ET.fromstring(wrapped)
+    # except ET.ParseError:
+    #     # どうしてもパースできない場合はタグを剥がして返す（最後の保険）
+    #     return ET.fromstring(f"<root>{re.sub(r'<[^>]+>', '', frag)}</root>")
 
 def _find_first_claim_element(root: ET.Element) -> ET.Element | None:
     """
@@ -763,6 +800,8 @@ def extract_first_claim_texts_from_xml(xml_text_escaped: str) -> list[str]:
     XML（tsip/tsxm 名前空間）を要素単位で抽出し、属性番号を本文の“見た目番号”より優先。
     """
     root = _parse_fragment_as_root(html.unescape(xml_text_escaped or ""))
+    # ここではタグ専用アンエスケープ済み文字列を受け取る前提
+    root = _parse_fragment_as_root(xml_text_escaped or "")
     out: list[str] = []
     # tsip:claimTsxm / tsxm:claim-text / tsxm:claim / tsxm:clm を拾う
     for el in root.findall(".//tsip:claimTsxm | .//tsxm:claim-text | .//tsxm:claim | .//tsxm:clm", NS):
@@ -883,11 +922,18 @@ def _extract_from_xml_or_plain(s: str) -> list[str]:
     """
     先にアンエスケープ→ '<' 判定で XML 経路に必ず乗せる。
     """
+    # s = "" if s is None else str(s)
+    # s_unesc = html.unescape(s)
+    # if "<" in s_unesc and "claim" in s_unesc:
+    #     return extract_first_claim_texts_from_xml(s_unesc)
+    # t = s_unesc
     s = "" if s is None else str(s)
-    s_unesc = html.unescape(s)
-    if "<" in s_unesc and "claim" in s_unesc:
-        return extract_first_claim_texts_from_xml(s_unesc)
-    t = s_unesc
+    # XML 経路の判定は「タグ専用アンエスケープ」後に行う（& は展開しない）
+    s_tags = _safe_unescape_tags(s)
+    if "<" in s_tags and "claim" in s_tags:
+        return extract_first_claim_texts_from_xml(s_tags)
+    # プレーン救済側は従来どおりで OK（こちらでは html.unescape 可）
+    t = html.unescape(s)
     # （以下は従来どおりのプレーン救済）
     t = re.sub(r"\s*\n\s*", " ", t)
     t = re.sub(r"\s{2,}", " ", t).strip()
@@ -972,12 +1018,17 @@ def pick_independent_claims_en(indep_raw) -> list[str]:
             continue
         idx = _norm_number(str(x.get("INDEX", "")).strip())
         raw = (x.get("XML") or x.get("TEXT") or x.get("CLAIM") or x.get("CLAIM_TEXT") or "")
-        s = html.unescape(str(raw)).strip()
-        # XML 断片か？
-        if "<" in s and "claim" in s:
-            root = _parse_fragment_as_root(s)
+        # s = html.unescape(str(raw)).strip()
+        # # XML 断片か？
+        # if "<" in s and "claim" in s:
+        s = str(raw).strip()
+        s_tags = _safe_unescape_tags(s)
+        if "<" in s_tags and "claim" in s_tags:
+            root = _parse_fragment_as_root(s_tags)
+            # root = _parse_fragment_as_root(s)
             el = _find_first_claim_element(root)
-            text = _cleanup_body("".join(el.itertext())) if el is not None else _cleanup_body(s)
+            # text = _cleanup_body("".join(el.itertext())) if el is not None else _cleanup_body(s)
+            text = _cleanup_body("".join(el.itertext())) if el is not None else _cleanup_body(s_tags)
         else:
             text = _cleanup_body(s)
         if idx:
@@ -1081,10 +1132,14 @@ def pick_all_claims_en(claims_container: dict, prefer: str = "orig") -> list[str
     arr = src.get("en") or src.get("EN") or []
     out: list[str] = []
     for item in arr:
-        s = html.unescape(str(item)).strip()
-        if "<" not in s or "claim" not in s:
+        # s = html.unescape(str(item)).strip()
+        # if "<" not in s or "claim" not in s:
+        s = str(item).strip()
+        s_tags = _safe_unescape_tags(s)
+        if "<" not in s_tags or "claim" not in s_tags:
             # プレーン救済（まれ）
-            t = _cleanup_body(s)
+            # t = _cleanup_body(s)
+            t = _cleanup_body(html.unescape(s))
             m = re.match(r"^\s*(\d{1,4})\s*[.)．,，]\s*(.*)$", t)
             if m:
                 num = _norm_number(m.group(1))
@@ -1093,7 +1148,7 @@ def pick_all_claims_en(claims_container: dict, prefer: str = "orig") -> list[str
             elif t:
                 out.append(t)
             continue
-        root = _parse_fragment_as_root(s)
+        root = _parse_fragment_as_root(s_tags)
         for el in root.findall(".//tsip:claimTsxm | .//tsxm:claim-text | .//tsxm:claim | .//tsxm:clm", NS):
             raw_num = (el.get("num")
                        or el.get("n")
