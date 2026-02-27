@@ -704,23 +704,40 @@ def extract_first_claim_texts_from_xml(xml_text_escaped: str) -> list[str]:
     elements = []
     for tg in tags:
         elements.extend(root.findall(f".//{tg}", NS))
-
     for el in elements:
-        # 可能な限り 'num' を使い、無ければ tsip:no、id 末尾などから補完
-        num = el.get("num") or el.get("n") or el.get("id")
-        if not num:
-            num = el.get(f"{{{NS['tsip']}}}no")  # tsip:no
-        if num and not num.isdigit():
-            # 例: id="CLM-00015" → "15"
-            m = re.search(r"(\d{1,3})$", str(num))
+        num = el.get("num") or el.get("n") or el.get("id") or el.get(f"{{{NS['tsip']}}}no")
+        # id="CLM-00015" などから末尾数字を抽出
+        if num and not str(num).isdigit():
+            m = re.search(r"(\d+)$", str(num))
             num = m.group(1) if m else ""
-
+        # 先頭ゼロを除去（"0001"→"1"）
+        if num and str(num).isdigit():
+            num = re.sub(r"^0+","", str(num)) or "0"
         text = "".join(el.itertext())
-        text = _cleanup_body(text)  # 改行・不可視空白の整形
-        if num and not text.lstrip().startswith(str(num)):
+        text = _cleanup_body(text)
+        # 本文に同じ番号（ゼロなし）が付いていれば重複ヘッドを剥がす
+        if num:
+            text = re.sub(rf"^\s*0*{re.escape(num)}\s*[.)]\s*", "", text)
+        if num and not re.match(rf"^\s*{re.escape(num)}\s*[.)]\s+", text):
             text = f"{num}. {text}"
         if text:
             out.append(text)
+    # for el in elements:
+    #     # 可能な限り 'num' を使い、無ければ tsip:no、id 末尾などから補完
+    #     num = el.get("num") or el.get("n") or el.get("id")
+    #     if not num:
+    #         num = el.get(f"{{{NS['tsip']}}}no")  # tsip:no
+    #     if num and not num.isdigit():
+    #         # 例: id="CLM-00015" → "15"
+    #         m = re.search(r"(\d{1,3})$", str(num))
+    #         num = m.group(1) if m else ""
+
+    #     text = "".join(el.itertext())
+    #     text = _cleanup_body(text)  # 改行・不可視空白の整形
+    #     if num and not text.lstrip().startswith(str(num)):
+    #         text = f"{num}. {text}"
+    #     if text:
+    #         out.append(text)
 
     if not out: # 要素が全く拾えない特殊ケースのみ旧フォールバックへ
         base = "".join(root.itertext())
@@ -801,6 +818,14 @@ def pick_independent_claims_en(indep_raw) -> list[str]:
     out: list[str] = []
     if isinstance(indep_raw, list):
         for x in indep_raw:
+            # if not isinstance(x, dict):
+            #     out.extend(_extract_from_xml_or_plain(str(x)))
+            #     continue
+            # lang = str(x.get("LANGUAGE","")).strip().upper()
+            # if lang not in ("", "EN"):
+            #     continue
+            # body = x.get("XML") or x.get("TEXT") or x.get("CLAIM") or x.get("CLAIM_TEXT") or ""
+            # out.extend(_extract_from_xml_or_plain(str(body)))
             if not isinstance(x, dict):
                 out.extend(_extract_from_xml_or_plain(str(x)))
                 continue
@@ -808,10 +833,31 @@ def pick_independent_claims_en(indep_raw) -> list[str]:
             if lang not in ("", "EN"):
                 continue
             body = x.get("XML") or x.get("TEXT") or x.get("CLAIM") or x.get("CLAIM_TEXT") or ""
-            out.extend(_extract_from_xml_or_plain(str(body)))
+            idx_raw = str(x.get("INDEX","")).strip()
+            # INDEX を "00015" → "15" に正規化
+            idx = re.sub(r"^0+","", idx_raw) if idx_raw.isdigit() else idx_raw
+            items = _extract_from_xml_or_plain(str(body))
+            for it in items:
+                t = (it or "").strip()
+                if not t:
+                    continue
+                # 既に同じ番号で始まっていなければ、INDEX を前置
+                if idx and re.match(rf"^\s*{re.escape(idx)}\s*[.)]\s+", t) is None:
+                    t = f"{idx}. {t}"
+                out.append(t)
     elif isinstance(indep_raw, dict):
         body = indep_raw.get("XML") or indep_raw.get("TEXT") or indep_raw.get("CLAIM") or indep_raw.get("CLAIM_TEXT") or ""
-        out.extend(_extract_from_xml_or_plain(str(body)))
+        # out.extend(_extract_from_xml_or_plain(str(body)))
+        idx_raw = str(indep_raw.get("INDEX","")).strip()
+        idx = re.sub(r"^0+","", idx_raw) if idx_raw.isdigit() else idx_raw
+        items = _extract_from_xml_or_plain(str(body))
+        for it in items:
+            t = (it or "").strip()
+            if not t:
+                continue
+            if idx and re.match(rf"^\s*{re.escape(idx)}\s*[.)]\s+", t) is None:
+                t = f"{idx}. {t}"
+            out.append(t)
     else:
         out.extend(_extract_from_xml_or_plain(str(indep_raw)))
     seen, uniq = OrderedDict(), []
@@ -1775,41 +1821,41 @@ def main():
 
     # 1) 公開番号で最初の検索
     initial_pub_numbers = [
-        "US20130215948A1",
-        "JP2010157215A",
-        "JP2005135453A",
-        "JP04723178B2", 
-        "CN110831930B",
-        "CN114206847B",
-        "CN114949229A",
-        "CN110831930B","CN114206847B","CN114949229A","CN115487297A","CN115612563A",
-        "CN116440156A","CN117120048A","CN117561083A","CN117580477A","CN118215503A",
-        "CN118453493A","CN118475346A","CN118649180A","CN118812481A","CN119997937A",
-        "JP07175431B1","JP07248836B2","JP07273235B2","JP07320113B2","JP07589393B2",
-        "JP2023011735A","JP2023099107A","JP2023110041A","JP2023153926A","JP2023514396A",
-        "JP2023550838A","JP2024097963A","JP2024147549A","JP2024152702A","JP2024152703A",
-        "JP2024505517A","JP2024533395A","JP2024539198A","JP2025024083A","JP2025502601A",
-        "US7910751B2","US8507688B2","US10208010B2","US10350232B1","US10940132B2",
-        "US10973913B2","US11931412B2","US12286414B2","US20220023213A1","US20220031739A1",
-        "US20220079928A1","US20220370404A1","US20230037121A1","US20230105693A1",
-        "US20230140895A1","US20240050512A1","US20240180827A1","US20240270675A1",
-        "US20240408083A1","US20250032500A1","US20250064725A1",
+        # "US20130215948A1",
+        # "JP2010157215A",
+        # "JP2005135453A",
+        # "JP04723178B2", 
+        # "CN110831930B",
+        # "CN114206847B",
+        # "CN114949229A",
+        # "CN110831930B","CN114206847B","CN114949229A","CN115487297A","CN115612563A",
+        # "CN116440156A","CN117120048A","CN117561083A","CN117580477A","CN118215503A",
+        # "CN118453493A","CN118475346A","CN118649180A","CN118812481A","CN119997937A",
+        # "JP07175431B1","JP07248836B2","JP07273235B2","JP07320113B2","JP07589393B2",
+        # "JP2023011735A","JP2023099107A","JP2023110041A","JP2023153926A","JP2023514396A",
+        # "JP2023550838A","JP2024097963A","JP2024147549A","JP2024152702A","JP2024152703A",
+        # "JP2024505517A","JP2024533395A","JP2024539198A","JP2025024083A","JP2025502601A",
+        # "US7910751B2","US8507688B2","US10208010B2","US10350232B1","US10940132B2",
+        # "US10973913B2","US11931412B2","US12286414B2","US20220023213A1","US20220031739A1",
+        # "US20220079928A1","US20220370404A1","US20230037121A1","US20230105693A1",
+        # "US20230140895A1","US20240050512A1","US20240180827A1","US20240270675A1",
+        # "US20240408083A1","US20250032500A1","US20250064725A1",
         "US20250120918A1",
-        "US20250134808A1","US20250134854A1","US20250161500A1","WO2023208882A1","WO2024025497A1",
+        # "US20250134808A1","US20250134854A1","US20250161500A1","WO2023208882A1","WO2024025497A1",
 
-        "US20140360270A1",
-        "US20180335329A1",
-        "US20190011299A1",
-        "US20190331642A1",
-        "US20190368907A1",
-        "US20200096372A1",
-        "DE102019124457A1",
-        "US20210102825A1",
-        "DE202021103867U1",
-        "DE202020105377U1",
-        "US20220187251A1",
-        "US20220196601A1",
-        "US20250162236A1",
+        # "US20140360270A1",
+        # "US20180335329A1",
+        # "US20190011299A1",
+        # "US20190331642A1",
+        # "US20190368907A1",
+        # "US20200096372A1",
+        # "DE102019124457A1",
+        # "US20210102825A1",
+        # "DE202021103867U1",
+        # "DE202020105377U1",
+        # "US20220187251A1",
+        # "US20220196601A1",
+        # "US20250162236A1",
     ]
 
     # Phase 1（軽量フィールドのみ取得）
