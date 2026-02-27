@@ -229,7 +229,7 @@ OUTPUT_FIELDS = [
     "DWPIファミリーメンバー", 
     "五庁有効ファミリー", "五庁失効ファミリー", "その他ファミリー",
     "DSI index",
-    "最初の請求項（英語）", "独立請求項（英語）", "全請求項（英語）",
+    # "最初の請求項（英語）", "独立請求項（英語）", "全請求項（英語）",
     'DWPI抄録（新規性）', 'DWPI抄録（優位性）', 'DWPI抄録（用途）',
 ]
 
@@ -2186,8 +2186,8 @@ def main():
             if rec:
                 raw_claims = rec.get("CLAIMS","")
                 # 👇ここに入れる（デバッグ）
-                print("=== RAW CLAIMS ===")
-                print(raw_claims[:5000])
+                # print("=== RAW CLAIMS ===")
+                # print(raw_claims[:5000])
                 d["_CLAIMS"] = normalize_claim_text(rec.get("CLAIMS",""))
                 d["_INDEPENDENT_CLAIMS"] = normalize_claim_text(rec.get("INDEPENDENT_CLAIMS",""))
                 d["_FIRST_CLAIM"] = normalize_claim_text(rec.get("FIRST_CLAIM",""))               
