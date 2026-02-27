@@ -414,7 +414,7 @@ def _extract_english_plain(val, english_only: bool = True) -> str:
                 continue
             if isinstance(x, str):
                 s = strip_xml_tags(x).strip()
-                if s and s.lower() not in {"orig","en","fr","de","es","jp"} and not s.isdigit():
+                if s and s.lower() not in {"orig","en","fr","de","es","jp"}: # and not s.isdigit():
                     parts.append(s)
             elif isinstance(x, (list, dict)):
                 t = _extract_english_plain(x, english_only=english_only)
@@ -457,6 +457,8 @@ def _normalize_claim_leading_number(s: str) -> str:
         return s
     # 前後空白をまず畳む
     t = re.sub(r"\s+", " ", s).strip()
+    # ★ 念のためここでも行頭の数字割れを再修復
+    t = re.sub(r'(?m)^(\d)\s*\r?\n\s*(\d)(\s*[.)])', r'\1\2\3', t)
 
     # 1) 先頭「数字+区切り」を抽出
     #   例: '1.', '1,', '1)', '1）', '1、', '1．'
@@ -477,6 +479,23 @@ def _normalize_claim_leading_number(s: str) -> str:
     t = re.sub(r"^(\d+)\s*,\s*", r"\1. ", t)
 
     return t
+
+
+def normalize_claim_text(text: str) -> str:
+    if not text:
+        return text
+
+    # ① 1 . → 1.
+    text = re.sub(r'(\d)\s+\.', r'\1.', text)
+
+    # ② 1\n0. → 10.
+    text = re.sub(r'(\d)\s*\n\s*(\d\.)', r'\1\2', text)
+
+    # ③ 1\n2\n3. → 123.
+    while re.search(r'(\d)\s*\n\s*(\d)', text):
+        text = re.sub(r'(\d)\s*\n\s*(\d)', r'\1\2', text)
+
+    return text
 
 _SPLIT_AT_CLAIM_HEAD = re.compile(r"(?m)^(?=\s*\d{1,3}\s*[.)．]\s+)") # 旧（残置・未使用）
 
@@ -652,12 +671,31 @@ def extract_first_claim_texts_from_xml(xml_text_escaped: str) -> list[str]:
         return [t] if t else []
 
     out: list[str] = []
+    # def _cleanup_body(raw: str) -> str:
+    #     t = str(raw)
+    #     # 1) ★ 数字の途中改行を先に連結（例: "1 \r\n 0." → "10."）
+    #     t = re.sub(r'(?<=\d)\s*\r?\n\s*(?=\d)', '', t)
+    #     # 2) 残りの改行はスペースに畳む
+    #     t = re.sub(r"\s*\n\s*", " ", t)
+    #     t = re.sub(r"\s{2,}", " ", t).strip()
+    #     t = re.sub(r"\(([A-Z]{1,3})\s+(\d+)\.", r"(\1\2.", t)
+    #     t = re.sub(r"\((CA-)\s+(\d+)\.", r"(\1\2.", t, flags=re.IGNORECASE)
+    #     t = re.sub(r"([(\-A-Za-z])\s+(\d+)\.", r"\1\2.", t)
+    #     return t
+
     def _cleanup_body(raw: str) -> str:
-        t = re.sub(r"\s*\n\s*", " ", raw)
+    # -     t = re.sub(r"\s*\n\s*", " ", raw)
+        t = str(raw)
+        # 1) ★ 数字の途中改行を先に連結（例: "1 \r\n 0." → "10." / "1 \n 23." → "123."）
+        #    数字の直後に改行があり、直後も数字で始まるときだけを対象にするので副作用は限定的
+        # t = re.sub(r'(?<=\d)\s*\r?\n\s*(?=\d)', '', t)
+        t = re.sub(r'(?<=\d)\s*(?:\r?\n|\\r?\\n)\s*(?=\d)', '', t)
+        # 2) 残りの改行はスペースに畳む（既存動作と同じ）
+        t = re.sub(r"\s*\n\s*", " ", t)
         t = re.sub(r"\s{2,}", " ", t).strip()
-        t = re.sub(r"\(([A-Z]{1,3})\s+(\d+)\.", r"(\1\2.", t)
+        t = re.sub(r"\((\[A-Z\]{1,3})\s+(\d+)\.", r"(\1\2.", t)
         t = re.sub(r"\((CA-)\s+(\d+)\.", r"(\1\2.", t, flags=re.IGNORECASE)
-        t = re.sub(r"([(\-A-Za-z])\s+(\d+)\.", r"\1\2.", t)
+        t = re.sub(r"([\-A-Za-z])\s+(\d+)\.", r"\1\2.", t)
         return t
 
     # 要素優先（見つからない場合のみ全文分割）
@@ -693,13 +731,19 @@ def _extract_from_xml_or_plain(s: str) -> list[str]:
     # ★ 判定は実体 "<" 基準に統一（test_claim_get.py と同じ）
     if "<" in s:        
         return extract_first_claim_texts_from_xml(s)
+# -     t = html.unescape(s)
+# -     t = re.sub(r"\s*\n\s*", " ", t)
     t = html.unescape(s)
+    # 1) ★ 数字の途中改行を先に連結（例: "1 \r\n 0." → "10." / "12 \n 3)" → "123)"）
+    # t = re.sub(r'(?<=\d)\s*\r?\n\s*(?=\d)', '', t)
+    t = re.sub(r'(?<=\d)\s*(?:\r?\n|\\r?\\n)\s*(?=\d)', '', t)
+    # 2) 残りの改行はスペースに畳む（既存動作と同じ）
     t = re.sub(r"\s*\n\s*", " ", t)
     t = re.sub(r"\s{2,}", " ", t).strip()
-    t = re.sub(r"\(([A-Z]{1,3})\s+(\d+)\.", r"(\1\2.", t)
+    t = re.sub(r"\((\[A-Z\]{1,3})\s+(\d+)\.", r"(\1\2.", t)
     t = re.sub(r"\((CA-)\s+(\d+)\.", r"(\1\2.", t, flags=re.IGNORECASE)
-    t = re.sub(r"([(\-A-Za-z])\s+(\d+)\.", r"\1\2.", t)
-    # t = _normalize_leading_number(t)
+    t = re.sub(r"([\-A-Za-z])\s+(\d+)\.", r"\1\2.", t)
+    # t = _normalize_claim_leading_number(t)
     return [t] if t else []
 
 # =========================================================
@@ -970,6 +1014,17 @@ def _extract_english_from_lang_container(d: dict) -> list[str]:
     """
     out: list[str] = []
 
+    # 4) 直下 en
+    if "en" in d and not isinstance(d["en"], dict):
+        v = d["en"]
+        out.extend(v if isinstance(v, list) else [v])
+
+    # 3) 次点：orig.en
+    orig = d.get("orig")
+    if isinstance(orig, dict) and "en" in orig:
+        v = orig["en"]
+        out.extend(v if isinstance(v, list) else [v])
+
     # 1) 最優先：mat.en
     mat = d.get("mat")
     if isinstance(mat, dict) and "en" in mat:
@@ -982,16 +1037,6 @@ def _extract_english_from_lang_container(d: dict) -> list[str]:
         v = pct["en"]
         out.extend(v if isinstance(v, list) else [v])
 
-    # 3) 次点：orig.en
-    orig = d.get("orig")
-    if isinstance(orig, dict) and "en" in orig:
-        v = orig["en"]
-        out.extend(v if isinstance(v, list) else [v])
-
-    # 4) 直下 en
-    if "en" in d and not isinstance(d["en"], dict):
-        v = d["en"]
-        out.extend(v if isinstance(v, list) else [v])
 
     # native.* はスキップ（ZH/JA等が入るため混入源）
     return [x for x in out if x]
@@ -1687,7 +1732,6 @@ def build_output_rows(merged_docs: list[dict],
         # if "DWPI_ABSTRACT.USE" in OUTPUT_FIELDS:
         #     row["DWPI抄録（用途）"] = d.get("_ABST_USE", "")
 
-
         for k, v in row.items():
             if v is None:
                 row[k] = ""
@@ -1712,26 +1756,27 @@ def main():
 
     # 1) 公開番号で最初の検索
     initial_pub_numbers = [
-        "US20130215948A1",
-        "JP2010157215A",
-        "JP2005135453A",
-        "JP04723178B2", 
-        "CN110831930B",
-        "CN114206847B",
-        "CN114949229A",
-        "CN110831930B","CN114206847B","CN114949229A","CN115487297A","CN115612563A",
-        "CN116440156A","CN117120048A","CN117561083A","CN117580477A","CN118215503A",
-        "CN118453493A","CN118475346A","CN118649180A","CN118812481A","CN119997937A",
-        "JP07175431B1","JP07248836B2","JP07273235B2","JP07320113B2","JP07589393B2",
-        "JP2023011735A","JP2023099107A","JP2023110041A","JP2023153926A","JP2023514396A",
-        "JP2023550838A","JP2024097963A","JP2024147549A","JP2024152702A","JP2024152703A",
-        "JP2024505517A","JP2024533395A","JP2024539198A","JP2025024083A","JP2025502601A",
-        "US7910751B2","US8507688B2","US10208010B2","US10350232B1","US10940132B2",
-        "US10973913B2","US11931412B2","US12286414B2","US20220023213A1","US20220031739A1",
-        "US20220079928A1","US20220370404A1","US20230037121A1","US20230105693A1",
-        "US20230140895A1","US20240050512A1","US20240180827A1","US20240270675A1",
-        "US20240408083A1","US20250032500A1","US20250064725A1","US20250120918A1",
-        "US20250134808A1","US20250134854A1","US20250161500A1","WO2023208882A1","WO2024025497A1"
+        # "US20130215948A1",
+        # "JP2010157215A",
+        # "JP2005135453A",
+        # "JP04723178B2", 
+        # "CN110831930B",
+        # "CN114206847B",
+        # "CN114949229A",
+        # "CN110831930B","CN114206847B","CN114949229A","CN115487297A","CN115612563A",
+        # "CN116440156A","CN117120048A","CN117561083A","CN117580477A","CN118215503A",
+        # "CN118453493A","CN118475346A","CN118649180A","CN118812481A","CN119997937A",
+        # "JP07175431B1","JP07248836B2","JP07273235B2","JP07320113B2","JP07589393B2",
+        # "JP2023011735A","JP2023099107A","JP2023110041A","JP2023153926A","JP2023514396A",
+        # "JP2023550838A","JP2024097963A","JP2024147549A","JP2024152702A","JP2024152703A",
+        # "JP2024505517A","JP2024533395A","JP2024539198A","JP2025024083A","JP2025502601A",
+        # "US7910751B2","US8507688B2","US10208010B2","US10350232B1","US10940132B2",
+        # "US10973913B2","US11931412B2","US12286414B2","US20220023213A1","US20220031739A1",
+        # "US20220079928A1","US20220370404A1","US20230037121A1","US20230105693A1",
+        # "US20230140895A1","US20240050512A1","US20240180827A1","US20240270675A1",
+        # "US20240408083A1","US20250032500A1","US20250064725A1",
+        "US20250120918A1",
+        # "US20250134808A1","US20250134854A1","US20250161500A1","WO2023208882A1","WO2024025497A1"
 
         # "US20140360270A1",
         # "US20180335329A1",
@@ -1784,11 +1829,19 @@ def main():
             if not g:
                 continue
             rec = claims_map.get(g)
-            if rec:
+            # if rec:
                 # 出力列に含めるかは build_output_rows 側で制御
-                d["_CLAIMS"] = rec.get("CLAIMS","")
-                d["_INDEPENDENT_CLAIMS"] = rec.get("INDEPENDENT_CLAIMS","")
-                d["_FIRST_CLAIM"] = rec.get("FIRST_CLAIM","")
+                # d["_CLAIMS"] = rec.get("CLAIMS","")
+                # d["_INDEPENDENT_CLAIMS"] = rec.get("INDEPENDENT_CLAIMS","")
+                # d["_FIRST_CLAIM"] = rec.get("FIRST_CLAIM","")
+            if rec:
+                raw_claims = rec.get("CLAIMS","")
+                # 👇ここに入れる（デバッグ）
+                print("=== RAW CLAIMS ===")
+                print(raw_claims[:5000])
+                d["_CLAIMS"] = normalize_claim_text(rec.get("CLAIMS",""))
+                d["_INDEPENDENT_CLAIMS"] = normalize_claim_text(rec.get("INDEPENDENT_CLAIMS",""))
+                d["_FIRST_CLAIM"] = normalize_claim_text(rec.get("FIRST_CLAIM",""))               
 
 
     # 2.7) GUID をキーに DWPI_ABSTRACT（NOVELTY/ADVANTAGE/USE）を取得
