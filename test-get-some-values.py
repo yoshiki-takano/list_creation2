@@ -74,6 +74,91 @@ def debug_shape(x, label: str = "", max_keys: int = 20, max_preview: int = 160):
 
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# クリーニング系ユーティリティ（既にあればそのまま/なければ以下を採用）
+# ─────────────────────────────────────────────────────────────────────────────
+def _cleanup_body(s: str) -> str:
+    """最小限のホワイトスペース正規化。既存実装があればそちらを優先。"""
+    if s is None:
+        return ""
+    t = str(s)
+    # 改行→空白、余分な空白の縮約
+    t = re.sub(r"\s*\n\s*", " ", t)
+    t = re.sub(r"\s{2,}", " ", t)
+    return t.strip()
+
+# def _cleanup_body(raw: str) -> str:
+# # -     t = re.sub(r"\s*\n\s*", " ", raw)
+#     t = str(raw)
+#     # 1) ★ 数字の途中改行を先に連結（例: "1 \r\n 0." → "10." / "1 \n 23." → "123."）
+#     #    数字の直後に改行があり、直後も数字で始まるときだけを対象にするので副作用は限定的
+#     # t = re.sub(r'(?<=\d)\s*\r?\n\s*(?=\d)', '', t)
+#     t = re.sub(r'(?<=\d)\s*(?:\r?\n|\\r?\\n)\s*(?=\d)', '', t)
+#     # 2) 残りの改行はスペースに畳む（既存動作と同じ）
+#     t = re.sub(r"\s*\n\s*", " ", t)
+#     t = re.sub(r"\s{2,}", " ", t).strip()
+#     t = re.sub(r"\((\[A-Z\]{1,3})\s+(\d+)\.", r"(\1\2.", t)
+#     t = re.sub(r"\((CA-)\s+(\d+)\.", r"(\1\2.", t, flags=re.IGNORECASE)
+#     t = re.sub(r"([\-A-Za-z])\s+(\d+)\.", r"\1\2.", t)
+#     return t
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 番号の正規化・重複ヘッダ除去・XMLパース補助
+# ─────────────────────────────────────────────────────────────────────────────
+def _norm_number(num: str) -> str:
+    """
+    '0001' -> '1'、'CLM-00015' -> '15'
+    """
+    if not num:
+        return ""
+    s = str(num).strip()
+    # id 等から末尾の数字列を抽出
+    m = re.search(r"(\d+)$", s)
+    if m:
+        s = m.group(1)
+    # 先頭ゼロ除去（ゼロのみは '0'）
+    s = re.sub(r"^0+(?=\d)", "", s) or "0"
+    return s
+
+def _rm_duplicate_leading_number(text: str, num: str) -> str:
+    """
+    本文先頭に重複する見出し（<b>num</b>. / num. / num) / num, / 全角 ． など）を剥がす。
+    先頭のみを対象。本文中の数値は触らない。
+    """
+    if not text:
+        return ""
+    t = text.lstrip()
+    pat = rf"^(?:<b>\s*)?0*{re.escape(num)}(?:\s*</b>)?\s*[\.,，,．\)]\s*"
+    return re.sub(pat, "", t, count=1, flags=re.IGNORECASE)
+
+def _parse_fragment_as_root(xml_or_fragment: str) -> ET.Element:
+    """
+    エスケープ解除済みの XML 断片を <root> に包んで ElementTree に渡す。
+    tsip/tsxm の NS を必ず宣言（CLAIMS サンプルの実データを考慮）。
+    """
+    frag = xml_or_fragment if xml_or_fragment is not None else ""
+    wrapped = (
+        f"<root xmlns:tsip='{NS['tsip']}' xmlns:tsxm='{NS['tsxm']}' "
+        f"xmlns='{NS['tsxm']}'>"
+        f"{frag}</root>"
+    )
+    try:
+        return ET.fromstring(wrapped)
+    except ET.ParseError:
+        # どうしてもパースできない場合はタグを剥がして返す（最後の保険）
+        return ET.fromstring(f"<root>{re.sub(r'<[^>]+>', '', frag)}</root>")
+
+def _find_first_claim_element(root: ET.Element) -> ET.Element | None:
+    """
+    最初に見つかった請求項要素を返す。順序は tsip:claimTsxm → tsxm:claim-text → tsxm:claim → tsxm:clm
+    """
+    for xp in (".//tsip:claimTsxm", ".//tsxm:claim-text", ".//tsxm:claim", ".//tsxm:clm"):
+        el = root.find(xp, NS)
+        if el is not None:
+            return el
+    return None
+
+
 # ========== 設定 ==========
 API_URL = "https://api.clarivate.com/patents/search"  # 末尾スラッシュなし推奨
 API_KEY_ENV = "IP_DATA_API"  # あなたの環境変数名
@@ -357,46 +442,63 @@ def normalize_inventor_cell(value) -> str:
 #   ※ 既存 strip_xml_tags() などは後方互換のため残置
 # =========================================================
 def strip_xml_tags(s: str) -> str:
+    """
+    タグ除去ユーティリティの最後に「行頭ゼロ埋め見出し → 非ゼロ埋め」正規化を追加。
+    """
     if s is None:
         return ""
     txt = str(s)
-
-    # (0) まずは「逆スラ付きの < / >」を素の < / > に正規化（1個以上の \ を削る）
-    #   例: "\<tsip:img .../\>" → "<tsip:img .../>"
-    txt = re.sub(r"\\+(?=<)", "", txt)   # '<' の直前の連続バックスラッシュを削除
-    txt = re.sub(r"\\+(?=>)", "", txt)   # '>' の直前の連続バックスラッシュを削除
-
-    # (A) エンティティ &lt;...&gt; を保険で除去
+    # エスケープされた <...> を先に除去（必要に応じて）
     txt = re.sub(r"&lt;[^&gt;]+&gt;", " ", txt)
-
-    # (B) HTML エンティティを実体へ（&lt; → < など）
-    txt = html.unescape(txt)
-
-    # (B.1) アンエスケープ後にも逆スラが残る可能性があるので再度正規化
-    txt = re.sub(r"\\+(?=<)", "", txt)
-    txt = re.sub(r"\\+(?=>)", "", txt)
-
-    # (C) ★ 項番注入：
-    #   - <claim-text num="1"> / <claim n="1"> / <clm id="1"> を拾う
-    #   - Clarivate 特有の tsip:claimTsxm num="0001" も拾う
-    txt = re.sub(r'<\s*(?:claim|claim-text)[^>]*\bnum\s*=\s*["\']?(\d{1,3})["\']?[^>]*>',
-                 r'\1. ', txt, flags=re.IGNORECASE)
-    txt = re.sub(r'<\s*(?:claim|clm)[^>]*\b(?:n|id)\s*=\s*["\']?(\d{1,3})["\']?[^>]*>',
-                 r'\1. ', txt, flags=re.IGNORECASE)
-    txt = re.sub(r'<\s*tsip:claimTsxm[^>]*\bnum\s*=\s*["\']?0*?(\d{1,3})["\']?[^>]*>',
-                 r'\1. ', txt, flags=re.IGNORECASE)
-
-    # (D) ★ タグ除去を 3種すべてに：
-    #   1) 実体 <...>
+    # 実タグ除去
     txt = re.sub(r"<[^>]+>", " ", txt)
-    #   2) エンティティ &lt;...&gt;（保険）
-    txt = re.sub(r"&lt;[^&gt;]+&gt;", " ", txt)
-    #   3) 逆スラ付き \<...\>（保険・最後に掃除）
-    txt = re.sub(r"\\<[^>]+\\>", " ", txt)
-
-    # (E) 空白正規化 & トリム
+    # ホワイトスペース整形
     txt = re.sub(r"\s+", " ", txt).strip()
+    # 行頭のゼロ埋め番号 "0001." / "0001)" / "0001," → "1."
+    txt = re.sub(r"(?m)^\s*0+(\d+)(\s*[\.,，,．\)])", r"\1\2", txt)
     return txt
+
+# def strip_xml_tags(s: str) -> str:
+#     if s is None:
+#         return ""
+#     txt = str(s)
+
+#     # (0) まずは「逆スラ付きの < / >」を素の < / > に正規化（1個以上の \ を削る）
+#     #   例: "\<tsip:img .../\>" → "<tsip:img .../>"
+#     txt = re.sub(r"\\+(?=<)", "", txt)   # '<' の直前の連続バックスラッシュを削除
+#     txt = re.sub(r"\\+(?=>)", "", txt)   # '>' の直前の連続バックスラッシュを削除
+
+#     # (A) エンティティ &lt;...&gt; を保険で除去
+#     txt = re.sub(r"&lt;[^&gt;]+&gt;", " ", txt)
+
+#     # (B) HTML エンティティを実体へ（&lt; → < など）
+#     txt = html.unescape(txt)
+
+#     # (B.1) アンエスケープ後にも逆スラが残る可能性があるので再度正規化
+#     txt = re.sub(r"\\+(?=<)", "", txt)
+#     txt = re.sub(r"\\+(?=>)", "", txt)
+
+#     # (C) ★ 項番注入：
+#     #   - <claim-text num="1"> / <claim n="1"> / <clm id="1"> を拾う
+#     #   - Clarivate 特有の tsip:claimTsxm num="0001" も拾う
+#     txt = re.sub(r'<\s*(?:claim|claim-text)[^>]*\bnum\s*=\s*["\']?(\d{1,3})["\']?[^>]*>',
+#                  r'\1. ', txt, flags=re.IGNORECASE)
+#     txt = re.sub(r'<\s*(?:claim|clm)[^>]*\b(?:n|id)\s*=\s*["\']?(\d{1,3})["\']?[^>]*>',
+#                  r'\1. ', txt, flags=re.IGNORECASE)
+#     txt = re.sub(r'<\s*tsip:claimTsxm[^>]*\bnum\s*=\s*["\']?0*?(\d{1,3})["\']?[^>]*>',
+#                  r'\1. ', txt, flags=re.IGNORECASE)
+
+#     # (D) ★ タグ除去を 3種すべてに：
+#     #   1) 実体 <...>
+#     txt = re.sub(r"<[^>]+>", " ", txt)
+#     #   2) エンティティ &lt;...&gt;（保険）
+#     txt = re.sub(r"&lt;[^&gt;]+&gt;", " ", txt)
+#     #   3) 逆スラ付き \<...\>（保険・最後に掃除）
+#     txt = re.sub(r"\\<[^>]+\\>", " ", txt)
+
+#     # (E) 空白正規化 & トリム
+#     txt = re.sub(r"\s+", " ", txt).strip()
+#     return txt
 
 
 # def _extract_english_plain(val) -> str:
@@ -657,130 +759,171 @@ def _normalize_leading_number(s: str) -> str:
 # ★ 新規：XML→要素単位抽出（claim-text / claim / clm）
 # =========================================================
 def extract_first_claim_texts_from_xml(xml_text_escaped: str) -> list[str]:
-    root = _parse_tsxm(xml_text_escaped)
-    if root is None:
-        # プレーンテキスト救済
-        t = html.unescape(str(xml_text_escaped))
-        t = re.sub(r"\s*\n\s*", " ", t)
-        t = re.sub(r"\s{2,}", " ", t).strip()
-        # （A 8.）など式番号割れ補正
-        t = re.sub(r"\(([A-Z]{1,3})\s+(\d+)\.", r"(\1\2.", t)
-        t = re.sub(r"\((CA-)\s+(\d+)\.", r"(\1\2.", t, flags=re.IGNORECASE)
-        t = re.sub(r"([(\-A-Za-z])\s+(\d+)\.", r"\1\2.", t)
-        # t = _normalize_leading_number(t)
-        return [t] if t else []
-
-    # out: list[str] = []
-
-
-    def _cleanup_body(raw: str) -> str:
-    # -     t = re.sub(r"\s*\n\s*", " ", raw)
-        t = str(raw)
-        # 1) ★ 数字の途中改行を先に連結（例: "1 \r\n 0." → "10." / "1 \n 23." → "123."）
-        #    数字の直後に改行があり、直後も数字で始まるときだけを対象にするので副作用は限定的
-        # t = re.sub(r'(?<=\d)\s*\r?\n\s*(?=\d)', '', t)
-        t = re.sub(r'(?<=\d)\s*(?:\r?\n|\\r?\\n)\s*(?=\d)', '', t)
-        # 2) 残りの改行はスペースに畳む（既存動作と同じ）
-        t = re.sub(r"\s*\n\s*", " ", t)
-        t = re.sub(r"\s{2,}", " ", t).strip()
-        t = re.sub(r"\((\[A-Z\]{1,3})\s+(\d+)\.", r"(\1\2.", t)
-        t = re.sub(r"\((CA-)\s+(\d+)\.", r"(\1\2.", t, flags=re.IGNORECASE)
-        t = re.sub(r"([\-A-Za-z])\s+(\d+)\.", r"\1\2.", t)
-        return t
-
-    # # 要素優先（見つからない場合のみ全文分割）
-    # for el in root.findall(".//tsxm:claim-text | .//tsxm:claim | .//tsxm:clm", NS):
-    #     num  = el.get("num") or el.get("n") or el.get("id")
-    #     text = "".join(el.itertext())
-    #     text = _cleanup_body(text)
-    #     if num and not text.startswith(num):
-    #         text = f"{num}. {text}"
-    #     # text = _normalize_leading_number(text)
-    #     if text:
-    #         out.append(text)
+    """
+    XML（tsip/tsxm 名前空間）を要素単位で抽出し、属性番号を本文の“見た目番号”より優先。
+    """
+    root = _parse_fragment_as_root(html.unescape(xml_text_escaped or ""))
     out: list[str] = []
-    # ★ tsip:claimTsxm も明示的に対象にする
-    tags = ("tsxm:claim-text", "tsxm:claim", "tsxm:clm", "tsip:claimTsxm")
-    elements = []
-    for tg in tags:
-        elements.extend(root.findall(f".//{tg}", NS))
-    for el in elements:
-        num = el.get("num") or el.get("n") or el.get("id") or el.get(f"{{{NS['tsip']}}}no")
-        # id="CLM-00015" などから末尾数字を抽出
-        if num and not str(num).isdigit():
-            m = re.search(r"(\d+)$", str(num))
-            num = m.group(1) if m else ""
-        # 先頭ゼロを除去（"0001"→"1"）
-        if num and str(num).isdigit():
-            num = re.sub(r"^0+","", str(num)) or "0"
-        text = "".join(el.itertext())
-        text = _cleanup_body(text)
-        # 本文に同じ番号（ゼロなし）が付いていれば重複ヘッドを剥がす
+    # tsip:claimTsxm / tsxm:claim-text / tsxm:claim / tsxm:clm を拾う
+    for el in root.findall(".//tsip:claimTsxm | .//tsxm:claim-text | .//tsxm:claim | .//tsxm:clm", NS):
+        raw_num = (el.get("num")
+                   or el.get("n")
+                   or el.get(f"{{{NS['tsip']}}}no")
+                   or el.get("id")
+                   or "").strip()
+        num = _norm_number(raw_num)
+        body = _cleanup_body("".join(el.itertext()))
         if num:
-            text = re.sub(rf"^\s*0*{re.escape(num)}\s*[.)]\s*", "", text)
-        if num and not re.match(rf"^\s*{re.escape(num)}\s*[.)]\s+", text):
-            text = f"{num}. {text}"
-        if text:
-            out.append(text)
-    # for el in elements:
-    #     # 可能な限り 'num' を使い、無ければ tsip:no、id 末尾などから補完
-    #     num = el.get("num") or el.get("n") or el.get("id")
-    #     if not num:
-    #         num = el.get(f"{{{NS['tsip']}}}no")  # tsip:no
-    #     if num and not num.isdigit():
-    #         # 例: id="CLM-00015" → "15"
-    #         m = re.search(r"(\d{1,3})$", str(num))
-    #         num = m.group(1) if m else ""
+            # 本文先頭の重複ヘッダ（<b>num</b>. / num. など）を剥がす
+            body = _rm_duplicate_leading_number(body, num)
+            # 範囲（例: "17-18"）なら展開
+            if re.match(r"^\d+\s*-\s*\d+$", num):
+                a, b = map(int, re.split(r"\s*-\s*", num))
+                for n in range(a, b + 1):
+                    out.append(f"{n}. {body}")
+                continue
+            body = f"{num}. {body}"
+        if body:
+            out.append(body)
 
-    #     text = "".join(el.itertext())
-    #     text = _cleanup_body(text)  # 改行・不可視空白の整形
-    #     if num and not text.lstrip().startswith(str(num)):
-    #         text = f"{num}. {text}"
-    #     if text:
-    #         out.append(text)
-
-    if not out: # 要素が全く拾えない特殊ケースのみ旧フォールバックへ
-        base = "".join(root.itertext())
-        base = _cleanup_body(base)
-        # 偽見出し抑止つき分割（"<" は参照しない）
-        split_re = re.compile(r"(?m)(?<![A-Za-z\-\(])(?=\s*\d{1,3}\s*[.)．]\s+)")
+    # 要素が全く取れない場合のみ全文分割（フォールバック）
+    if not out:
+        base = _cleanup_body("".join(root.itertext()))
+        split_re = re.compile(r"(?m)(?<![A-Za-z\-\(])(?=\s*\d{1,4}\s*[.)．,，]\s+)")
         chunks = split_re.split(base)
         for c in chunks:
-            t = c.strip() # _normalize_leading_number(c.strip())
+            t = c.strip()
             if t:
                 out.append(t)
     return out
+
+# def extract_first_claim_texts_from_xml(xml_text_escaped: str) -> list[str]:
+#     root = _parse_tsxm(xml_text_escaped)
+#     if root is None:
+#         # プレーンテキスト救済
+#         t = html.unescape(str(xml_text_escaped))
+#         t = re.sub(r"\s*\n\s*", " ", t)
+#         t = re.sub(r"\s{2,}", " ", t).strip()
+#         # （A 8.）など式番号割れ補正
+#         t = re.sub(r"\(([A-Z]{1,3})\s+(\d+)\.", r"(\1\2.", t)
+#         t = re.sub(r"\((CA-)\s+(\d+)\.", r"(\1\2.", t, flags=re.IGNORECASE)
+#         t = re.sub(r"([(\-A-Za-z])\s+(\d+)\.", r"\1\2.", t)
+#         # t = _normalize_leading_number(t)
+#         return [t] if t else []
+
+#     # out: list[str] = []
+
+#     # # 要素優先（見つからない場合のみ全文分割）
+#     # for el in root.findall(".//tsxm:claim-text | .//tsxm:claim | .//tsxm:clm", NS):
+#     #     num  = el.get("num") or el.get("n") or el.get("id")
+#     #     text = "".join(el.itertext())
+#     #     text = _cleanup_body(text)
+#     #     if num and not text.startswith(num):
+#     #         text = f"{num}. {text}"
+#     #     # text = _normalize_leading_number(text)
+#     #     if text:
+#     #         out.append(text)
+#     out: list[str] = []
+#     # ★ tsip:claimTsxm も明示的に対象にする
+#     tags = ("tsxm:claim-text", "tsxm:claim", "tsxm:clm", "tsip:claimTsxm")
+#     elements = []
+#     for tg in tags:
+#         elements.extend(root.findall(f".//{tg}", NS))
+#     for el in elements:
+#         num = el.get("num") or el.get("n") or el.get("id") or el.get(f"{{{NS['tsip']}}}no")
+#         # id="CLM-00015" などから末尾数字を抽出
+#         if num and not str(num).isdigit():
+#             m = re.search(r"(\d+)$", str(num))
+#             num = m.group(1) if m else ""
+#         # 先頭ゼロを除去（"0001"→"1"）
+#         if num and str(num).isdigit():
+#             num = re.sub(r"^0+","", str(num)) or "0"
+#         text = "".join(el.itertext())
+#         text = _cleanup_body(text)
+#         # 本文に同じ番号（ゼロなし）が付いていれば重複ヘッドを剥がす
+#         if num:
+#             text = re.sub(rf"^\s*0*{re.escape(num)}\s*[.)]\s*", "", text)
+#         if num and not re.match(rf"^\s*{re.escape(num)}\s*[.)]\s+", text):
+#             text = f"{num}. {text}"
+#         if text:
+#             out.append(text)
+#     # for el in elements:
+#     #     # 可能な限り 'num' を使い、無ければ tsip:no、id 末尾などから補完
+#     #     num = el.get("num") or el.get("n") or el.get("id")
+#     #     if not num:
+#     #         num = el.get(f"{{{NS['tsip']}}}no")  # tsip:no
+#     #     if num and not num.isdigit():
+#     #         # 例: id="CLM-00015" → "15"
+#     #         m = re.search(r"(\d{1,3})$", str(num))
+#     #         num = m.group(1) if m else ""
+
+#     #     text = "".join(el.itertext())
+#     #     text = _cleanup_body(text)  # 改行・不可視空白の整形
+#     #     if num and not text.lstrip().startswith(str(num)):
+#     #         text = f"{num}. {text}"
+#     #     if text:
+#     #         out.append(text)
+
+#     if not out: # 要素が全く拾えない特殊ケースのみ旧フォールバックへ
+#         base = "".join(root.itertext())
+#         base = _cleanup_body(base)
+#         # 偽見出し抑止つき分割（"<" は参照しない）
+#         split_re = re.compile(r"(?m)(?<![A-Za-z\-\(])(?=\s*\d{1,3}\s*[.)．]\s+)")
+#         chunks = split_re.split(base)
+#         for c in chunks:
+#             t = c.strip() # _normalize_leading_number(c.strip())
+#             if t:
+#                 out.append(t)
+#     return out
 
 # =========================================================
 # ★ 新規：XML/プレーン統合抽出（1件→配列）
 # =========================================================
 def _extract_from_xml_or_plain(s: str) -> list[str]:
-#     s = "" if s is None else str(s)
-#     # if "<" in s:
-#     # if "&lt;" in s:
-#     # ★ 判定は実体 "<" 基準に統一（test_claim_get.py と同じ）
-#     if "<" in s:        
-#         return extract_first_claim_texts_from_xml(s)
-# # -     t = html.unescape(s)
-# # -     t = re.sub(r"\s*\n\s*", " ", t)
-#     t = html.unescape(s)
+    """
+    先にアンエスケープ→ '<' 判定で XML 経路に必ず乗せる。
+    """
     s = "" if s is None else str(s)
-    # ★ 先にアンエスケープしてから "<" 判定（←ここが肝）
     s_unesc = html.unescape(s)
-    if "<" in s_unesc:
+    if "<" in s_unesc and "claim" in s_unesc:
         return extract_first_claim_texts_from_xml(s_unesc)
     t = s_unesc
-    # 1) ★ 数字の途中改行を先に連結（例: "1 \r\n 0." → "10." / "12 \n 3)" → "123)"）
-    # t = re.sub(r'(?<=\d)\s*\r?\n\s*(?=\d)', '', t)
-    t = re.sub(r'(?<=\d)\s*(?:\r?\n|\\r?\\n)\s*(?=\d)', '', t)
-    # 2) 残りの改行はスペースに畳む（既存動作と同じ）
+    # （以下は従来どおりのプレーン救済）
     t = re.sub(r"\s*\n\s*", " ", t)
     t = re.sub(r"\s{2,}", " ", t).strip()
-    t = re.sub(r"\((\[A-Z\]{1,3})\s+(\d+)\.", r"(\1\2.", t)
+    t = re.sub(r"\(([A-Z]{1,3})\s+(\d+)\.", r"(\1\2.", t)
     t = re.sub(r"\((CA-)\s+(\d+)\.", r"(\1\2.", t, flags=re.IGNORECASE)
     t = re.sub(r"([\-A-Za-z])\s+(\d+)\.", r"\1\2.", t)
-    # t = _normalize_claim_leading_number(t)
     return [t] if t else []
+
+# def _extract_from_xml_or_plain(s: str) -> list[str]:
+# #     s = "" if s is None else str(s)
+# #     # if "<" in s:
+# #     # if "&lt;" in s:
+# #     # ★ 判定は実体 "<" 基準に統一（test_claim_get.py と同じ）
+# #     if "<" in s:        
+# #         return extract_first_claim_texts_from_xml(s)
+# # # -     t = html.unescape(s)
+# # # -     t = re.sub(r"\s*\n\s*", " ", t)
+# #     t = html.unescape(s)
+#     s = "" if s is None else str(s)
+#     # ★ 先にアンエスケープしてから "<" 判定（←ここが肝）
+#     s_unesc = html.unescape(s)
+#     if "<" in s_unesc:
+#         return extract_first_claim_texts_from_xml(s_unesc)
+#     t = s_unesc
+#     # 1) ★ 数字の途中改行を先に連結（例: "1 \r\n 0." → "10." / "12 \n 3)" → "123)"）
+#     # t = re.sub(r'(?<=\d)\s*\r?\n\s*(?=\d)', '', t)
+#     t = re.sub(r'(?<=\d)\s*(?:\r?\n|\\r?\\n)\s*(?=\d)', '', t)
+#     # 2) 残りの改行はスペースに畳む（既存動作と同じ）
+#     t = re.sub(r"\s*\n\s*", " ", t)
+#     t = re.sub(r"\s{2,}", " ", t).strip()
+#     t = re.sub(r"\((\[A-Z\]{1,3})\s+(\d+)\.", r"(\1\2.", t)
+#     t = re.sub(r"\((CA-)\s+(\d+)\.", r"(\1\2.", t, flags=re.IGNORECASE)
+#     t = re.sub(r"([\-A-Za-z])\s+(\d+)\.", r"\1\2.", t)
+#     # t = _normalize_claim_leading_number(t)
+#     return [t] if t else []
+
 
 # =========================================================
 # ★ 新規：FIRST / INDEPENDENT / CLAIMS の英語抽出器
@@ -813,60 +956,97 @@ def pick_first_claim_en(first_claim_raw) -> list[str]:
     return extract_first_claim_texts_from_xml(str(first_claim_raw))
 
 def pick_independent_claims_en(indep_raw) -> list[str]:
+    """
+    独立請求項：INDEX を絶対参照。本文先頭の重複番号は剥がす。
+    """
     if indep_raw is None:
         return []
     out: list[str] = []
-    if isinstance(indep_raw, list):
-        for x in indep_raw:
-            # if not isinstance(x, dict):
-            #     out.extend(_extract_from_xml_or_plain(str(x)))
-            #     continue
-            # lang = str(x.get("LANGUAGE","")).strip().upper()
-            # if lang not in ("", "EN"):
-            #     continue
-            # body = x.get("XML") or x.get("TEXT") or x.get("CLAIM") or x.get("CLAIM_TEXT") or ""
-            # out.extend(_extract_from_xml_or_plain(str(body)))
-            if not isinstance(x, dict):
-                out.extend(_extract_from_xml_or_plain(str(x)))
-                continue
-            lang = str(x.get("LANGUAGE","")).strip().upper()
-            if lang not in ("", "EN"):
-                continue
-            body = x.get("XML") or x.get("TEXT") or x.get("CLAIM") or x.get("CLAIM_TEXT") or ""
-            idx_raw = str(x.get("INDEX","")).strip()
-            # INDEX を "00015" → "15" に正規化
-            idx = re.sub(r"^0+","", idx_raw) if idx_raw.isdigit() else idx_raw
-            items = _extract_from_xml_or_plain(str(body))
-            for it in items:
-                t = (it or "").strip()
-                if not t:
-                    continue
-                # 既に同じ番号で始まっていなければ、INDEX を前置
-                if idx and re.match(rf"^\s*{re.escape(idx)}\s*[.)]\s+", t) is None:
-                    t = f"{idx}. {t}"
-                out.append(t)
-    elif isinstance(indep_raw, dict):
-        body = indep_raw.get("XML") or indep_raw.get("TEXT") or indep_raw.get("CLAIM") or indep_raw.get("CLAIM_TEXT") or ""
-        # out.extend(_extract_from_xml_or_plain(str(body)))
-        idx_raw = str(indep_raw.get("INDEX","")).strip()
-        idx = re.sub(r"^0+","", idx_raw) if idx_raw.isdigit() else idx_raw
-        items = _extract_from_xml_or_plain(str(body))
-        for it in items:
-            t = (it or "").strip()
-            if not t:
-                continue
-            if idx and re.match(rf"^\s*{re.escape(idx)}\s*[.)]\s+", t) is None:
-                t = f"{idx}. {t}"
-            out.append(t)
-    else:
-        out.extend(_extract_from_xml_or_plain(str(indep_raw)))
-    seen, uniq = OrderedDict(), []
+    # list[dict] も dict（単一）も対応
+    items = indep_raw if isinstance(indep_raw, list) else [indep_raw]
+    for x in items:
+        if not isinstance(x, dict):
+            continue
+        lang = str(x.get("LANGUAGE", "")).strip().upper()
+        if lang not in ("", "EN"):
+            continue
+        idx = _norm_number(str(x.get("INDEX", "")).strip())
+        raw = (x.get("XML") or x.get("TEXT") or x.get("CLAIM") or x.get("CLAIM_TEXT") or "")
+        s = html.unescape(str(raw)).strip()
+        # XML 断片か？
+        if "<" in s and "claim" in s:
+            root = _parse_fragment_as_root(s)
+            el = _find_first_claim_element(root)
+            text = _cleanup_body("".join(el.itertext())) if el is not None else _cleanup_body(s)
+        else:
+            text = _cleanup_body(s)
+        if idx:
+            text = _rm_duplicate_leading_number(text, idx)
+            text = f"{idx}. {text}".strip()
+        if text:
+            out.append(text)
+    # 重複除去（順序保持）
+    seen, uniq = set(), []
     for t in out:
-        t2 = (t or "").strip()
-        if t2 and t2 not in seen:
-            seen[t2] = True
-            uniq.append(t2)
+        if t not in seen:
+            seen.add(t); uniq.append(t)
     return uniq
+
+# def pick_independent_claims_en(indep_raw) -> list[str]:
+#     if indep_raw is None:
+#         return []
+#     out: list[str] = []
+#     if isinstance(indep_raw, list):
+#         for x in indep_raw:
+#             # if not isinstance(x, dict):
+#             #     out.extend(_extract_from_xml_or_plain(str(x)))
+#             #     continue
+#             # lang = str(x.get("LANGUAGE","")).strip().upper()
+#             # if lang not in ("", "EN"):
+#             #     continue
+#             # body = x.get("XML") or x.get("TEXT") or x.get("CLAIM") or x.get("CLAIM_TEXT") or ""
+#             # out.extend(_extract_from_xml_or_plain(str(body)))
+#             if not isinstance(x, dict):
+#                 out.extend(_extract_from_xml_or_plain(str(x)))
+#                 continue
+#             lang = str(x.get("LANGUAGE","")).strip().upper()
+#             if lang not in ("", "EN"):
+#                 continue
+#             body = x.get("XML") or x.get("TEXT") or x.get("CLAIM") or x.get("CLAIM_TEXT") or ""
+#             idx_raw = str(x.get("INDEX","")).strip()
+#             # INDEX を "00015" → "15" に正規化
+#             idx = re.sub(r"^0+","", idx_raw) if idx_raw.isdigit() else idx_raw
+#             items = _extract_from_xml_or_plain(str(body))
+#             for it in items:
+#                 t = (it or "").strip()
+#                 if not t:
+#                     continue
+#                 # 既に同じ番号で始まっていなければ、INDEX を前置
+#                 if idx and re.match(rf"^\s*{re.escape(idx)}\s*[.)]\s+", t) is None:
+#                     t = f"{idx}. {t}"
+#                 out.append(t)
+#     elif isinstance(indep_raw, dict):
+#         body = indep_raw.get("XML") or indep_raw.get("TEXT") or indep_raw.get("CLAIM") or indep_raw.get("CLAIM_TEXT") or ""
+#         # out.extend(_extract_from_xml_or_plain(str(body)))
+#         idx_raw = str(indep_raw.get("INDEX","")).strip()
+#         idx = re.sub(r"^0+","", idx_raw) if idx_raw.isdigit() else idx_raw
+#         items = _extract_from_xml_or_plain(str(body))
+#         for it in items:
+#             t = (it or "").strip()
+#             if not t:
+#                 continue
+#             if idx and re.match(rf"^\s*{re.escape(idx)}\s*[.)]\s+", t) is None:
+#                 t = f"{idx}. {t}"
+#             out.append(t)
+#     else:
+#         out.extend(_extract_from_xml_or_plain(str(indep_raw)))
+#     seen, uniq = OrderedDict(), []
+#     for t in out:
+#         t2 = (t or "").strip()
+#         if t2 and t2 not in seen:
+#             seen[t2] = True
+#             uniq.append(t2)
+#     return uniq
 
 def _collect_lang_en_from_claims_container(c: dict) -> list[str]:
     if not isinstance(c, dict):
@@ -887,29 +1067,78 @@ def _collect_lang_en_from_claims_container(c: dict) -> list[str]:
             seeds.append(str(cur))
     return seeds
 
-def pick_all_claims_en(claims_raw) -> list[str]:
-    if claims_raw is None:
+def pick_all_claims_en(claims_container: dict, prefer: str = "orig") -> list[str]:
+    """
+    全請求項：orig/mat の en 配列を処理。XML をアンエスケープして要素単位で抽出。
+    先頭ゼロ除去・重複ヘッダ除去・範囲 num 展開に対応。
+    """
+    if claims_container is None:
         return []
+    src = (claims_container.get(prefer)
+           or claims_container.get("orig")
+           or claims_container.get("mat")
+           or {})
+    arr = src.get("en") or src.get("EN") or []
     out: list[str] = []
-    if isinstance(claims_raw, dict):
-        for s in _collect_lang_en_from_claims_container(claims_raw):
-            out.extend(_extract_from_xml_or_plain(s))
-    elif isinstance(claims_raw, list):
-        for x in claims_raw:
-            if isinstance(x, dict):
-                for s in _collect_lang_en_from_claims_container(x):
-                    out.extend(_extract_from_xml_or_plain(s))
-            else:
-                out.extend(_extract_from_xml_or_plain(str(x)))
-    else:
-        out.extend(_extract_from_xml_or_plain(str(claims_raw)))
-    seen, uniq = OrderedDict(), []
-    for t in out:
-        t2 = (t or "").strip()
-        if t2 and t2 not in seen:
-            seen[t2] = True
-            uniq.append(t2)
-    return uniq
+    for item in arr:
+        s = html.unescape(str(item)).strip()
+        if "<" not in s or "claim" not in s:
+            # プレーン救済（まれ）
+            t = _cleanup_body(s)
+            m = re.match(r"^\s*(\d{1,4})\s*[.)．,，]\s*(.*)$", t)
+            if m:
+                num = _norm_number(m.group(1))
+                body = m.group(2).strip()
+                out.append(f"{num}. {body}")
+            elif t:
+                out.append(t)
+            continue
+        root = _parse_fragment_as_root(s)
+        for el in root.findall(".//tsip:claimTsxm | .//tsxm:claim-text | .//tsxm:claim | .//tsxm:clm", NS):
+            raw_num = (el.get("num")
+                       or el.get("n")
+                       or el.get(f"{{{NS['tsip']}}}no")
+                       or el.get("id")
+                       or "").strip()
+            num = _norm_number(raw_num)
+            body = _cleanup_body("".join(el.itertext()))
+            if num:
+                body = _rm_duplicate_leading_number(body, num)
+                if re.match(r"^\d+\s*-\s*\d+$", num):
+                    a, b = map(int, re.split(r"\s*-\s*", num))
+                    for n in range(a, b + 1):
+                        out.append(f"{n}. {body}")
+                    continue
+                out.append(f"{num}. {body}")
+            elif body:
+                out.append(body)
+    # 最終クリーニング
+    out = [_cleanup_body(t) for t in out if t and t.strip()]
+    return out
+
+# def pick_all_claims_en(claims_raw) -> list[str]:
+#     if claims_raw is None:
+#         return []
+#     out: list[str] = []
+#     if isinstance(claims_raw, dict):
+#         for s in _collect_lang_en_from_claims_container(claims_raw):
+#             out.extend(_extract_from_xml_or_plain(s))
+#     elif isinstance(claims_raw, list):
+#         for x in claims_raw:
+#             if isinstance(x, dict):
+#                 for s in _collect_lang_en_from_claims_container(x):
+#                     out.extend(_extract_from_xml_or_plain(s))
+#             else:
+#                 out.extend(_extract_from_xml_or_plain(str(x)))
+#     else:
+#         out.extend(_extract_from_xml_or_plain(str(claims_raw)))
+#     seen, uniq = OrderedDict(), []
+#     for t in out:
+#         t2 = (t or "").strip()
+#         if t2 and t2 not in seen:
+#             seen[t2] = True
+#             uniq.append(t2)
+#     return uniq
 
 
 def _extract_english_from_lang_container(d: dict) -> list[str]:
@@ -1821,41 +2050,41 @@ def main():
 
     # 1) 公開番号で最初の検索
     initial_pub_numbers = [
-        # "US20130215948A1",
-        # "JP2010157215A",
-        # "JP2005135453A",
-        # "JP04723178B2", 
-        # "CN110831930B",
-        # "CN114206847B",
-        # "CN114949229A",
-        # "CN110831930B","CN114206847B","CN114949229A","CN115487297A","CN115612563A",
-        # "CN116440156A","CN117120048A","CN117561083A","CN117580477A","CN118215503A",
-        # "CN118453493A","CN118475346A","CN118649180A","CN118812481A","CN119997937A",
-        # "JP07175431B1","JP07248836B2","JP07273235B2","JP07320113B2","JP07589393B2",
-        # "JP2023011735A","JP2023099107A","JP2023110041A","JP2023153926A","JP2023514396A",
-        # "JP2023550838A","JP2024097963A","JP2024147549A","JP2024152702A","JP2024152703A",
-        # "JP2024505517A","JP2024533395A","JP2024539198A","JP2025024083A","JP2025502601A",
-        # "US7910751B2","US8507688B2","US10208010B2","US10350232B1","US10940132B2",
-        # "US10973913B2","US11931412B2","US12286414B2","US20220023213A1","US20220031739A1",
-        # "US20220079928A1","US20220370404A1","US20230037121A1","US20230105693A1",
-        # "US20230140895A1","US20240050512A1","US20240180827A1","US20240270675A1",
-        # "US20240408083A1","US20250032500A1","US20250064725A1",
+        "US20130215948A1",
+        "JP2010157215A",
+        "JP2005135453A",
+        "JP04723178B2", 
+        "CN110831930B",
+        "CN114206847B",
+        "CN114949229A",
+        "CN110831930B","CN114206847B","CN114949229A","CN115487297A","CN115612563A",
+        "CN116440156A","CN117120048A","CN117561083A","CN117580477A","CN118215503A",
+        "CN118453493A","CN118475346A","CN118649180A","CN118812481A","CN119997937A",
+        "JP07175431B1","JP07248836B2","JP07273235B2","JP07320113B2","JP07589393B2",
+        "JP2023011735A","JP2023099107A","JP2023110041A","JP2023153926A","JP2023514396A",
+        "JP2023550838A","JP2024097963A","JP2024147549A","JP2024152702A","JP2024152703A",
+        "JP2024505517A","JP2024533395A","JP2024539198A","JP2025024083A","JP2025502601A",
+        "US7910751B2","US8507688B2","US10208010B2","US10350232B1","US10940132B2",
+        "US10973913B2","US11931412B2","US12286414B2","US20220023213A1","US20220031739A1",
+        "US20220079928A1","US20220370404A1","US20230037121A1","US20230105693A1",
+        "US20230140895A1","US20240050512A1","US20240180827A1","US20240270675A1",
+        "US20240408083A1","US20250032500A1","US20250064725A1",
         "US20250120918A1",
-        # "US20250134808A1","US20250134854A1","US20250161500A1","WO2023208882A1","WO2024025497A1",
+        "US20250134808A1","US20250134854A1","US20250161500A1","WO2023208882A1","WO2024025497A1",
 
-        # "US20140360270A1",
-        # "US20180335329A1",
-        # "US20190011299A1",
-        # "US20190331642A1",
-        # "US20190368907A1",
-        # "US20200096372A1",
-        # "DE102019124457A1",
-        # "US20210102825A1",
-        # "DE202021103867U1",
-        # "DE202020105377U1",
-        # "US20220187251A1",
-        # "US20220196601A1",
-        # "US20250162236A1",
+        "US20140360270A1",
+        "US20180335329A1",
+        "US20190011299A1",
+        "US20190331642A1",
+        "US20190368907A1",
+        "US20200096372A1",
+        "DE102019124457A1",
+        "US20210102825A1",
+        "DE202021103867U1",
+        "DE202020105377U1",
+        "US20220187251A1",
+        "US20220196601A1",
+        "US20250162236A1",
     ]
 
     # Phase 1（軽量フィールドのみ取得）
