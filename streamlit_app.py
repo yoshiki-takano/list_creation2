@@ -9,6 +9,7 @@ Streamlit フロントエンド
 import io
 import os
 import sys
+import re
 import importlib.util
 import streamlit as st
 import pandas as pd
@@ -41,6 +42,45 @@ normalize_claim_text = _mod.normalize_claim_text
 from collections import OrderedDict
 
 
+# Clarivate 検索に投げる PUBLICATION_NUMBER の簡易バリデーション
+_PUBNUM_RE = re.compile(r"^[A-Z]{2}[0-9A-Z]+$")
+
+
+def _extract_publication_numbers(series: pd.Series) -> tuple[list[str], list[str]]:
+    """
+    入力列から公報番号を抽出して正規化する。
+    - セル内に複数値がある場合（, ; | 改行）は分割
+    - 前後空白・引用符を除去
+    - 英数字以外を取り除いた結果で形式チェック
+    戻り値: (valid_pub_numbers, invalid_samples)
+    """
+    valid: list[str] = []
+    invalid: list[str] = []
+
+    for raw_cell in series.dropna().astype(str):
+        # xlsm で1セルに複数番号が入るケースを分解
+        parts = re.split(r"[\n\r\t,;|]+", raw_cell)
+        for p in parts:
+            s0 = p.strip().strip('"').strip("'")
+            if not s0:
+                continue
+            s = s0.upper()
+            # 全角空白などを除去
+            s = re.sub(r"\s+", "", s)
+            # 余計な記号を除去（例: JP2005135453A. / [JP2005...]）
+            s = re.sub(r"[^A-Z0-9]", "", s)
+
+            if s and _PUBNUM_RE.fullmatch(s):
+                valid.append(s)
+            else:
+                invalid.append(s0)
+
+    # 順序保持で重複除去
+    valid = list(OrderedDict.fromkeys(valid))
+    invalid = list(OrderedDict.fromkeys(invalid))
+    return valid, invalid
+
+
 # ================================================================
 # ページ設定
 # ================================================================
@@ -69,8 +109,8 @@ api_key_input = st.sidebar.text_input(
 # ================================================================
 st.header("1. ファイルを選択")
 uploaded = st.file_uploader(
-    "Excel (.xlsx / .xls) または CSV (.csv) をアップロード",
-    type=["xlsx", "xls", "csv"],
+    "Excel (.xlsx / .xlsm) または CSV (.csv) をアップロード",
+    type=["xlsx", "xlsm", "csv"],
 )
 
 pub_numbers: list[str] = []
@@ -92,19 +132,53 @@ if uploaded is not None:
                 target_col = norm_cols[candidate.upper()]
                 break
 
+        judgment_col = None
+        for candidate in ("JUDGMENT", "JUDGEMENT"):
+            if candidate in norm_cols:
+                judgment_col = norm_cols[candidate]
+                break
+
         if target_col is None:
             st.error(
                 "「公報番号」または「Publication Number」列が見つかりません。"
                 f"見つかった列: {list(df_in.columns)}"
             )
         else:
-            raw = df_in[target_col].dropna().astype(str).str.strip()
-            pub_numbers = [v for v in raw.unique() if v]
+            source_df = df_in
+            if judgment_col is not None:
+                judgment_mask = (
+                    source_df[judgment_col]
+                    .fillna("")
+                    .astype(str)
+                    .str.strip()
+                    .str.lower()
+                    .eq("relevant")
+                )
+                filtered_count = int(judgment_mask.sum())
+                total_count = len(source_df)
+                source_df = source_df[judgment_mask].copy()
+                st.info(
+                    f"列「{judgment_col}」で relevant の行のみ抽出: "
+                    f"{filtered_count}/{total_count} 行"
+                )
+                if filtered_count == 0:
+                    st.warning("relevant の行が0件のため、API照会対象がありません。")
+            else:
+                st.info("JUDGMENT/JUDGEMENT 列がないため、全行を対象にします。")
+
+            pub_numbers, invalid_samples = _extract_publication_numbers(source_df[target_col])
             st.success(
                 f"列「{target_col}」から {len(pub_numbers)} 件の公報番号を読み込みました"
             )
             with st.expander("読み込んだ公報番号（先頭20件）"):
                 st.write(pub_numbers[:20])
+            if invalid_samples:
+                st.warning(
+                    f"形式不正の値を {len(invalid_samples)} 件スキップしました。"
+                    "（先頭20件を表示）"
+                )
+                with st.expander("スキップした値（先頭20件）"):
+                    st.write(invalid_samples[:20])
 
     except Exception as e:
         st.error(f"ファイルの読み込みに失敗しました: {e}")
@@ -235,7 +309,7 @@ if "result_rows" in st.session_state:
 
     # 表示（改行を含む列は省略表示のため先頭200文字に絞る）
     preview_cols = [c for c in OUTPUT_FIELDS if c not in ("全請求項（英語）", "独立請求項（英語）", "DWPIファミリーメンバー")]
-    st.dataframe(df_out[preview_cols], use_container_width=True, height=420)
+    st.dataframe(df_out[preview_cols], width='stretch', height=420) #use_container_width=True
 
     # ---- CSV ダウンロード ----
     csv_buf = io.StringIO()
