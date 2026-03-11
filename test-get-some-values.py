@@ -799,8 +799,6 @@ def extract_first_claim_texts_from_xml(xml_text_escaped: str) -> list[str]:
     """
     XML（tsip/tsxm 名前空間）を要素単位で抽出し、属性番号を本文の“見た目番号”より優先。
     """
-    root = _parse_fragment_as_root(html.unescape(xml_text_escaped or ""))
-    # ここではタグ専用アンエスケープ済み文字列を受け取る前提
     root = _parse_fragment_as_root(xml_text_escaped or "")
     out: list[str] = []
     # tsip:claimTsxm / tsxm:claim-text / tsxm:claim / tsxm:clm を拾う
@@ -1241,7 +1239,7 @@ def _extract_english_claim_items(val) -> list[str]:
             if x is None or _is_noise(x):  # EN/orig/孤立数字/公報番号などを先に弾く
                 continue
             if isinstance(x, (str, int, float)):
-                # t = _clean_and_keep_en(str(x))
+                t = _clean_and_keep_en(str(x))
                 if t and not _is_noise(t) and not _has_cjk(t):
                     buf.append(t)
             elif isinstance(x, (list, dict)):
@@ -1419,8 +1417,14 @@ def fetch_claims_by_guid(guids: list[str], api_key: str) -> dict[str, dict]:
                     printp(f"POST DOC claims batch {bidx}/{bt} try {a}/{attempts} (size={len(chunk)})")
                     r = s.post(DOC_API_URL, headers=hdr, json=payload, timeout=TIMEOUT)
                     r.raise_for_status()
-                    j = r.json()
+                    try:
+                        j = r.json()
+                    except ValueError as e:
+                        raise RuntimeError(f"DOC claims: JSON decode failed status={r.status_code} body={r.text[:300]}") from e
                     res = j.get("results", {}) or {}
+                    if not isinstance(res, dict):
+                        printp(f"[WARN] DOC claims: unexpected results type={type(res)}, treating as empty")
+                        res = {}
                     # for guid_key, rec in res.items():                      
                     #     if VERBOSE:
                     #         # if 'INDEPENDENT_CLAIMS' in rec and rec['INDEPENDENT_CLAIMS'] and i == 0:
@@ -1472,11 +1476,17 @@ def fetch_claims_by_guid(guids: list[str], api_key: str) -> dict[str, dict]:
                     break
                 except requests.HTTPError as e:
                     status = getattr(e.response, "status_code", None)
-                    retriable = status in (500, 502, 503, 504)
+                    retriable = status in (408, 429, 500, 502, 503, 504)
                     printp(f"NG  DOC claims batch {bidx}/{bt} HTTP {status or ''}: {e}")
                     if not retriable or a == attempts:
                         raise
-                    time.sleep(delay); delay *= 2
+                    if status == 429:
+                        ra = (getattr(e.response, "headers", None) or {}).get("Retry-After")
+                        wait = float(ra) if ra and str(ra).replace(".", "", 1).isdigit() else delay
+                        time.sleep(wait)
+                        delay *= 2
+                    else:
+                        time.sleep(delay); delay *= 2
                 except requests.RequestException as e:
                     printp(f"NG  DOC claims batch {bidx}/{bt} req error: {e}")
                     if a == attempts:
@@ -1513,8 +1523,14 @@ def fetch_abstracts_by_guid(guids: list[str], api_key: str) -> dict[str, dict]:
                     printp(f"POST DOC abstract batch {bidx}/{bt} try {a}/{attempts} (size={len(chunk)})")
                     r = s.post(DOC_API_URL, headers=hdr, json=payload, timeout=TIMEOUT)
                     r.raise_for_status()
-                    j = r.json()
+                    try:
+                        j = r.json()
+                    except ValueError as e:
+                        raise RuntimeError(f"DOC abstract: JSON decode failed status={r.status_code} body={r.text[:300]}") from e
                     res = j.get("results", {}) or {}
+                    if not isinstance(res, dict):
+                        printp(f"[WARN] DOC abstract: unexpected results type={type(res)}, treating as empty")
+                        res = {}
                     # 添付スクリプトと同様、DWPI_ABSTRACT は 'nov'/'adv'/'use' サブキー（配列）で返る前提
                     for guid_key, rec in res.items():
                         abst = rec.get("DWPI_ABSTRACT", {}) or {}
@@ -1529,11 +1545,17 @@ def fetch_abstracts_by_guid(guids: list[str], api_key: str) -> dict[str, dict]:
                     break
                 except requests.HTTPError as e:
                     status = getattr(e.response, "status_code", None)
-                    retriable = status in (500, 502, 503, 504)
+                    retriable = status in (408, 429, 500, 502, 503, 504)
                     printp(f"NG  DOC abstract batch {bidx}/{bt} HTTP {status or ''}: {e}")
                     if not retriable or a == attempts:
                         raise
-                    time.sleep(delay); delay *= 2
+                    if status == 429:
+                        ra = (getattr(e.response, "headers", None) or {}).get("Retry-After")
+                        wait = float(ra) if ra and str(ra).replace(".", "", 1).isdigit() else delay
+                        time.sleep(wait)
+                        delay *= 2
+                    else:
+                        time.sleep(delay); delay *= 2
                 except requests.RequestException as e:
                     printp(f"NG  DOC abstract batch {bidx}/{bt} req error: {e}")
                     if a == attempts:
@@ -1556,7 +1578,10 @@ def _post(session: requests.Session, payload: dict, api_key: str) -> dict:
     r = session.post(API_URL, headers=hdr, json=payload, timeout=TIMEOUT)
     r.raise_for_status()
     printp(f"HTTP OK bytes={len(r.content)}")
-    return r.json()
+    try:
+        return r.json()
+    except ValueError as e:
+        raise RuntimeError(f"JSON decode error: status={r.status_code} body={r.text[:300]}") from e
 
 def _sql_eq_payload(field: str, value: str, fields: list[str], limit: int = 1000, offset: int = 0) -> dict:
     return {
@@ -1625,11 +1650,17 @@ def fetch_by_in(field: str, values: list[str], fields: list[str], api_key: str) 
                     return docs
                 except requests.HTTPError as e:
                     status = getattr(e.response, "status_code", None)
-                    retriable = status in (500, 502, 503, 504)
+                    retriable = status in (408, 429, 500, 502, 503, 504)
                     printp(f"NG  {_field} {mode_label} HTTP {status or ''}: {e}")
                     if not retriable or a == attempts:  # 4xxなどは即終了
                         raise
-                    time.sleep(delay); delay *= 2
+                    if status == 429:
+                        ra = (getattr(e.response, "headers", None) or {}).get("Retry-After")
+                        wait = float(ra) if ra and str(ra).replace(".", "", 1).isdigit() else delay
+                        time.sleep(wait)
+                        delay *= 2
+                    else:
+                        time.sleep(delay); delay *= 2
                 except requests.RequestException as e:
                     printp(f"NG  {_field} {mode_label} req error: {e}")
                     if a == attempts:
@@ -1689,7 +1720,10 @@ def fetch_by_in(field: str, values: list[str], fields: list[str], api_key: str) 
                     lambda f, ch, fs: _sql_in_payload(f, ch, fs),
                     f"IN(array) batch {bidx}/{bt}", field, chunk, fields
                 )
-            except requests.HTTPError:
+            except requests.HTTPError as e:
+                status = getattr(e.response, "status_code", None)
+                if status in (408, 429, 500, 502, 503, 504):
+                    raise  # 形式エラーではなく再試行/上位委譲が必要なエラー
                 printp(f"INFO {field} batch {bidx}: array failed → fallback to string")
                 docs = _post_with_retry(
                     lambda f, ch, fs: _sql_in_payload_str(f, ch, fs),
