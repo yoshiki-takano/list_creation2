@@ -227,7 +227,7 @@ OUTPUT_FIELDS = [
     "出願人/権利者", "出願人コード", "発明者", 
     "DWPIタイトル", "公開番号", "登録番号", "登録日",
     "出願日", "出願番号",  "特許分類", 
-    "DWPIファミリーメンバ", 
+    "DWPIファミリ", 
     "五庁有効ファミリ", "五庁失効ファミリ", "その他ファミリ",
     "DSI index",
     # "最初の請求項（英語）", "独立請求項（英語）", "全請求項（英語）",
@@ -2086,7 +2086,7 @@ def build_output_rows(merged_docs: list[dict],
             "出願日": d.get("APPLICATION_DATE", ""),
             "出願番号": app,
             "特許分類": tokkyo_bunrui,
-            "DWPIファミリーメンバ": dwpi_joined,           # 既存列
+            "DWPIファミリ": dwpi_joined,           # 既存列
             "五庁有効ファミリ": five_alive,                 # ★ 追加
             "五庁失効ファミリ": five_dead,                  # ★ 追加
             "その他ファミリ": others_family,                # ★ 追加
