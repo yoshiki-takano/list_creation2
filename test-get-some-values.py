@@ -39,6 +39,7 @@ def _preview_text(s: str, limit: int = 160) -> str:
     return t if len(t) <= limit else t[:limit] + " ..."
 
 def debug_shape(x, label: str = "", max_keys: int = 20, max_preview: int = 160):
+    return  # ミュート中 (有効にするには この行を削除)
     try:
         hdr = f"[shape] {label}: type={type(x)}"
         printp(hdr)
