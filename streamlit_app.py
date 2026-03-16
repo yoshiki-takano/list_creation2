@@ -55,7 +55,7 @@ DISPLAY_TO_OUTPUT_FIELD = {
 
 REQUIRED_FIELDS_DISPLAY = [
     "国コード",
-    "ファミリー番号",
+    "ファミリ番号",
     "公報番号",
     "公開日",
     "ステータス",
@@ -73,7 +73,7 @@ REQUIRED_FIELDS_DISPLAY = [
 
 FIELD_ORDER_DISPLAY = [
     "国コード",
-    "ファミリー番号",
+    "ファミリ番号",
     "公報番号",
     "分類コード",
     "ランク",
@@ -118,7 +118,7 @@ INPUT_ONLY_FIELDS = {"分類コード", "ランク", "その他"}
 
 INPUT_FIELD_CANDIDATES = {
     "国コード": ["国コード", "COUNTRY", "COUNTRY_CODE"],
-    "ファミリー番号": ["ファミリー番号", "DWPI_ACCESSION_NUMBER", "FAMILY_NUMBER"],
+    "ファミリ番号": ["ファミリ番号", "ファミリー番号", "DWPI_ACCESSION_NUMBER", "FAMILY_NUMBER"],
     "公報番号": ["公報番号", "PUBLICATION NUMBER", "PUBLICATION_NUMBER"],
     "分類コード": ["分類コード", "CODE"],
     "ランク": ["ランク", "RANK"],
