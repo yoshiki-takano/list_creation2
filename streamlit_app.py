@@ -11,6 +11,7 @@ import os
 import sys
 import re
 import importlib.util
+import requests
 import streamlit as st
 import pandas as pd
 
@@ -44,6 +45,197 @@ from collections import OrderedDict
 
 # Clarivate 検索に投げる PUBLICATION_NUMBER の簡易バリデーション
 _PUBNUM_RE = re.compile(r"^[A-Z]{2}[0-9A-Z]+$")
+
+DISPLAY_TO_OUTPUT_FIELD = {
+    "DWPIファミリーメンバー": "DWPIファミリ",
+    "五庁有効ファミリー": "五庁有効ファミリ",
+    "五庁失効ファミリー": "五庁失効ファミリ",
+    "その他ファミリー": "その他ファミリ",
+}
+
+REQUIRED_FIELDS_DISPLAY = [
+    "国コード",
+    "ファミリー番号",
+    "公報番号",
+    "公開日",
+    "ステータス",
+    "出願人/権利者",
+    "公開番号",
+    "登録番号",
+    "出願日",
+    "出願番号",
+    "特許分類",
+    "DWPIファミリ",
+    "五庁有効ファミリ",
+    "五庁失効ファミリ",
+    "その他ファミリ",
+]
+
+FIELD_ORDER_DISPLAY = [
+    "国コード",
+    "ファミリー番号",
+    "公報番号",
+    "分類コード",
+    "ランク",
+    "その他",
+    "公開日",
+    "ステータス",
+    "出願人/権利者",
+    "出願人コード",
+    "発明者",
+    "DWPIタイトル",
+    "公開番号",
+    "登録番号",
+    "登録日",
+    "出願日",
+    "出願番号",
+    "特許分類",
+    "DWPIファミリ",
+    "五庁有効ファミリ",
+    "五庁失効ファミリ",
+    "その他ファミリ",
+    "DSI index",
+    "DWPI抄録（新規性）",
+    "DWPI抄録（優位性）",
+    "DWPI抄録（用途）",
+]
+
+OPTIONAL_FIELD_DEFAULTS = {
+    "分類コード": True,
+    "ランク": True,
+    "その他": False,
+    "出願人コード": False,
+    "発明者": False,
+    "DWPIタイトル": False,
+    "登録日": False,
+    "DSI index": False,
+    "DWPI抄録（新規性）": False,
+    "DWPI抄録（優位性）": False,
+    "DWPI抄録（用途）": False,
+}
+
+INPUT_ONLY_FIELDS = {"分類コード", "ランク", "その他"}
+
+INPUT_FIELD_CANDIDATES = {
+    "国コード": ["国コード", "COUNTRY", "COUNTRY_CODE"],
+    "ファミリー番号": ["ファミリー番号", "DWPI_ACCESSION_NUMBER", "FAMILY_NUMBER"],
+    "公報番号": ["公報番号", "PUBLICATION NUMBER", "PUBLICATION_NUMBER"],
+    "分類コード": ["分類コード", "CODE"],
+    "ランク": ["ランク", "RANK"],
+    "その他": ["その他", "OTHER"],
+    "公開日": ["公開日", "PUBLICATION_DATE"],
+    "ステータス": ["ステータス", "STATUS", "DEAD_ALIVE_STATUS"],
+    "出願人/権利者": ["出願人/権利者", "ASSIGNEE_NAME", "ASSIGNEE"],
+    "出願人コード": ["出願人コード", "ASSIGNEE_CODE"],
+    "発明者": ["発明者", "INVENTOR", "INVENTOR_NAME"],
+    "DWPIタイトル": ["DWPIタイトル", "DWPI_TITLE"],
+    "公開番号": ["公開番号"],
+    "登録番号": ["登録番号"],
+    "登録日": ["登録日", "GRANT_DATE"],
+    "出願日": ["出願日", "APPLICATION_DATE"],
+    "出願番号": ["出願番号", "APPLICATION_NUMBER"],
+    "特許分類": ["特許分類", "PATENT_CLASSIFICATION"],
+    "DWPIファミリ": ["DWPIファミリ", "DWPIファミリーメンバー", "DWPI_FAMILY_MEMBER"],
+    "五庁有効ファミリ": ["五庁有効ファミリ", "五庁有効ファミリー"],
+    "五庁失効ファミリ": ["五庁失効ファミリ", "五庁失効ファミリー"],
+    "その他ファミリ": ["その他ファミリ", "その他ファミリー"],
+    "DSI index": ["DSI index", "DSI_INDEX", "DSI_STRENGTH_INDEX"],
+    "DWPI抄録（新規性）": ["DWPI抄録（新規性）", "DWPI_ABSTRACT_NOVELTY"],
+    "DWPI抄録（優位性）": ["DWPI抄録（優位性）", "DWPI_ABSTRACT_ADVANTAGE"],
+    "DWPI抄録（用途）": ["DWPI抄録（用途）", "DWPI_ABSTRACT_USE"],
+}
+
+
+def _to_output_field(display_name: str) -> str:
+    return DISPLAY_TO_OUTPUT_FIELD.get(display_name, display_name)
+
+
+def _norm_col_name(name: str) -> str:
+    s = str(name).strip().upper()
+    return re.sub(r"[\s_]+", "", s)
+
+
+def _build_input_record_map(df: pd.DataFrame, publication_col: str) -> dict[str, dict]:
+    """入力行を公報番号単位にマップする（同一公報番号は先勝ち）。"""
+    record_map: dict[str, dict] = {}
+    for _, row in df.iterrows():
+        pubs, _ = _extract_publication_numbers(pd.Series([row.get(publication_col)]))
+        if not pubs:
+            continue
+        row_dict = row.to_dict()
+        for pub in pubs:
+            if pub not in record_map:
+                record_map[pub] = row_dict
+    return record_map
+
+
+def _resolve_input_columns(df: pd.DataFrame, target_fields: list[str]) -> dict[str, str]:
+    """出力項目ごとに、入力ファイルの対応列名を解決する。"""
+    norm_idx = {_norm_col_name(c): c for c in df.columns}
+    resolved: dict[str, str] = {}
+    for field in target_fields:
+        candidates = INPUT_FIELD_CANDIDATES.get(field, [field])
+        for c in candidates:
+            actual = norm_idx.get(_norm_col_name(c))
+            if actual:
+                resolved[field] = actual
+                break
+    return resolved
+
+
+def _apply_input_overrides(
+    rows: list[dict],
+    input_record_map: dict[str, dict],
+    resolved_input_cols: dict[str, str],
+    target_fields: list[str],
+    use_input_priority: bool,
+) -> list[dict]:
+    """必要に応じて API 値を入力ファイル値で上書きする。"""
+    for row in rows:
+        pub = str(row.get("公報番号", "")).strip().upper()
+        src = input_record_map.get(pub)
+        if not src:
+            continue
+        for field in target_fields:
+            if (not use_input_priority) and (field not in INPUT_ONLY_FIELDS):
+                continue
+            src_col = resolved_input_cols.get(field)
+            if not src_col:
+                continue
+            value = src.get(src_col)
+            if pd.notna(value) and str(value).strip() != "":
+                row[field] = str(value).strip()
+    return rows
+
+
+def _fetch_publication_docs_tolerant(values: list[str], fields: list[str], api_key: str) -> tuple[list[dict], list[str]]:
+    """PUBLICATION_NUMBER検索で400が混ざっても、問題値を隔離して処理継続する。"""
+    docs: list[dict] = []
+    bad_values: list[str] = []
+
+    def _fetch_chunk(chunk: list[str]):
+        if not chunk:
+            return
+        try:
+            docs.extend(fetch_by_in("PUBLICATION_NUMBER", chunk, fields, api_key))
+            return
+        except requests.HTTPError as e:
+            status = getattr(e.response, "status_code", None)
+            if status != 400:
+                raise
+            if len(chunk) == 1:
+                bad_values.append(chunk[0])
+                return
+            mid = len(chunk) // 2
+            _fetch_chunk(chunk[:mid])
+            _fetch_chunk(chunk[mid:])
+
+    # 大きすぎる再帰を避けるため、先に80件単位で分割してから隔離処理
+    for i in range(0, len(values), 80):
+        _fetch_chunk(values[i:i + 80])
+
+    bad_values = list(OrderedDict.fromkeys(bad_values))
+    return docs, bad_values
 
 
 def _extract_publication_numbers(series: pd.Series) -> tuple[list[str], list[str]]:
@@ -114,6 +306,8 @@ uploaded = st.file_uploader(
 )
 
 pub_numbers: list[str] = []
+source_df = pd.DataFrame()
+target_col = None
 
 if uploaded is not None:
     try:
@@ -170,6 +364,8 @@ if uploaded is not None:
             st.success(
                 f"列「{target_col}」から {len(pub_numbers)} 件の公報番号を読み込みました"
             )
+            st.session_state["source_df"] = source_df.copy()
+            st.session_state["target_col"] = target_col
             with st.expander("読み込んだ公報番号（先頭20件）"):
                 st.write(pub_numbers[:20])
             if invalid_samples:
@@ -185,9 +381,48 @@ if uploaded is not None:
 
 
 # ================================================================
-# ③ 実行ボタン
+# ③ 取得項目設定
 # ================================================================
-st.header("2. 実行")
+st.header("2. 取得項目設定")
+
+required_fields = [_to_output_field(x) for x in REQUIRED_FIELDS_DISPLAY]
+
+st.caption("必須項目")
+st.write(" / ".join(REQUIRED_FIELDS_DISPLAY))
+
+st.caption("オプション項目")
+optional_cols = st.columns(2)
+selected_optional_fields: list[str] = []
+optional_display_names = list(OPTIONAL_FIELD_DEFAULTS.keys())
+for i, display_name in enumerate(optional_display_names):
+    col = optional_cols[i % 2]
+    key = f"opt_{display_name}"
+    checked = col.checkbox(display_name, value=OPTIONAL_FIELD_DEFAULTS[display_name], key=key)
+    if checked:
+        selected_optional_fields.append(_to_output_field(display_name))
+
+use_input_priority = st.checkbox(
+    "入力ファイルに同名列がある項目は、API値ではなく入力ファイル値を優先して使う",
+    value=False,
+    help="分類コード/ランク/その他 は API 取得項目ではないため、選択時は入力ファイルの値を使用します。",
+)
+
+selected_field_set = set(required_fields) | set(selected_optional_fields)
+selected_fields = [
+    _to_output_field(display_name)
+    for display_name in FIELD_ORDER_DISPLAY
+    if _to_output_field(display_name) in selected_field_set
+]
+
+# 画面表示名と内部列名が異なる項目の補足
+if "DWPIファミリ" in selected_fields:
+    st.caption("※ DWPIファミリーメンバーは出力列名「DWPIファミリ」として扱います。")
+
+
+# ================================================================
+# ④ 実行ボタン
+# ================================================================
+st.header("3. 実行")
 run_btn = st.button(
     "API 照会を開始",
     disabled=(not pub_numbers or not api_key_input),
@@ -201,14 +436,20 @@ elif not pub_numbers:
 
 
 # ================================================================
-# ④ 処理実行
+# ⑤ 処理実行
 # ================================================================
-def run_pipeline(pub_numbers: list[str], api_key: str) -> list[dict]:
+def run_pipeline(pub_numbers: list[str], api_key: str, include_dwpi_abstract: bool) -> list[dict]:
     """test-get-some-values.py の main() 相当処理"""
     progress = st.progress(0, text="Phase 1: 公報番号で検索中...")
 
     # Phase 1
-    docs = fetch_by_in("PUBLICATION_NUMBER", pub_numbers, FIELDS_REQ_LIGHT, api_key)
+    docs, bad_light = _fetch_publication_docs_tolerant(pub_numbers, FIELDS_REQ_LIGHT, api_key)
+    if bad_light:
+        st.warning(
+            f"Phase 1: API 400要因の公報番号を {len(bad_light)} 件スキップしました。"
+        )
+        with st.expander("Phase 1 スキップ公報番号（先頭20件）"):
+            st.write(bad_light[:20])
     progress.progress(15, text=f"Phase 1 完了: {len(docs)} 件取得")
 
     # Phase 2
@@ -216,24 +457,47 @@ def run_pipeline(pub_numbers: list[str], api_key: str) -> list[dict]:
     progress.progress(20, text=f"Phase 2 完了: {len(merged_docs)} 件に集約")
 
     # Phase 2.5 HEAVY
-    pubs = list(OrderedDict.fromkeys(
+    pubs_raw = list(OrderedDict.fromkeys(
         str(d.get("PUBLICATION_NUMBER", "")).strip()
         for d in merged_docs
         if str(d.get("PUBLICATION_NUMBER", "")).strip()
     ))
+    pubs, heavy_invalid_samples = _extract_publication_numbers(pd.Series(pubs_raw))
+    if heavy_invalid_samples:
+        st.warning(
+            f"Phase 2.5: API結果由来の公報番号で形式不正を {len(heavy_invalid_samples)} 件除外しました。"
+        )
     if pubs:
         progress.progress(25, text="Phase 2.5: 詳細フィールド取得中...")
-        heavy_docs = fetch_by_in("PUBLICATION_NUMBER", pubs, FIELDS_REQ_HEAVY, api_key)
+        try:
+            heavy_docs, bad_heavy = _fetch_publication_docs_tolerant(pubs, FIELDS_REQ_HEAVY, api_key)
+            if bad_heavy:
+                st.warning(
+                    f"Phase 2.5: API 400要因の公報番号を {len(bad_heavy)} 件スキップしました。"
+                )
+        except requests.HTTPError as e:
+            status = getattr(e.response, "status_code", None)
+            if status == 400:
+                # 念のため入力由来の公報番号で再実行（不正値混入時のフォールバック）
+                st.warning("Phase 2.5: 400発生のため、入力ファイルの公報番号で再試行します。")
+                heavy_docs, bad_heavy_fallback = _fetch_publication_docs_tolerant(pub_numbers, FIELDS_REQ_HEAVY, api_key)
+                if bad_heavy_fallback:
+                    st.warning(
+                        f"Phase 2.5(再試行): API 400要因の公報番号を {len(bad_heavy_fallback)} 件スキップしました。"
+                    )
+            else:
+                raise
         merge_heavy_fields(merged_docs, heavy_docs)
     progress.progress(40, text="Phase 2.5 完了")
 
-    # Phase 2.6 Claims
+    # Phase 2.6 Claims（現UIでは未選択項目のためデフォルトでスキップ）
     guids = list(OrderedDict.fromkeys(
         str(d.get("GUID", "")).strip()
         for d in merged_docs
         if str(d.get("GUID", "")).strip()
     ))
-    if guids:
+    include_claims = False
+    if include_claims and guids:
         progress.progress(45, text=f"Phase 2.6: クレーム取得中 ({len(guids)} 件)...")
         claims_map = fetch_claims_by_guid(guids, api_key)
         for d in merged_docs:
@@ -243,10 +507,11 @@ def run_pipeline(pub_numbers: list[str], api_key: str) -> list[dict]:
                 d["_CLAIMS"]              = normalize_claim_text(rec.get("CLAIMS", ""))
                 d["_INDEPENDENT_CLAIMS"]  = normalize_claim_text(rec.get("INDEPENDENT_CLAIMS", ""))
                 d["_FIRST_CLAIM"]         = normalize_claim_text(rec.get("FIRST_CLAIM", ""))
-    progress.progress(65, text="Phase 2.6 完了")
+    else:
+        progress.progress(65, text="Phase 2.6 スキップ")
 
     # Phase 2.7 Abstracts
-    if guids:
+    if include_dwpi_abstract and guids:
         progress.progress(66, text="Phase 2.7: DWPI 抄録取得中...")
         abstract_map = fetch_abstracts_by_guid(guids, api_key)
         for d in merged_docs:
@@ -256,7 +521,8 @@ def run_pipeline(pub_numbers: list[str], api_key: str) -> list[dict]:
                 d["_ABST_NOVELTY"]   = rec.get("NOVELTY", "")
                 d["_ABST_ADVANTAGE"] = rec.get("ADVANTAGE", "")
                 d["_ABST_USE"]       = rec.get("USE", "")
-    progress.progress(75, text="Phase 2.7 完了")
+    else:
+        progress.progress(75, text="Phase 2.7 スキップ")
 
     # Phase 3 Application Number map
     progress.progress(76, text="Phase 3: 出願番号マップ構築中...")
@@ -287,9 +553,27 @@ def run_pipeline(pub_numbers: list[str], api_key: str) -> list[dict]:
 if run_btn and pub_numbers and api_key_input:
     try:
         with st.spinner("処理中..."):
-            rows = run_pipeline(pub_numbers, api_key_input)
+            include_dwpi_abstract = any(
+                f in selected_fields
+                for f in ["DWPI抄録（新規性）", "DWPI抄録（優位性）", "DWPI抄録（用途）"]
+            )
+            rows = run_pipeline(pub_numbers, api_key_input, include_dwpi_abstract)
+
+        input_df = st.session_state.get("source_df")
+        input_pub_col = st.session_state.get("target_col")
+        if isinstance(input_df, pd.DataFrame) and input_pub_col in input_df.columns:
+            input_record_map = _build_input_record_map(input_df, input_pub_col)
+            resolved_input_cols = _resolve_input_columns(input_df, selected_fields)
+            rows = _apply_input_overrides(
+                rows=rows,
+                input_record_map=input_record_map,
+                resolved_input_cols=resolved_input_cols,
+                target_fields=selected_fields,
+                use_input_priority=use_input_priority,
+            )
 
         st.session_state["result_rows"] = rows
+        st.session_state["selected_fields"] = selected_fields
         st.success(f"✅ 処理完了: {len(rows)} 行")
 
     except Exception as e:
@@ -298,17 +582,25 @@ if run_btn and pub_numbers and api_key_input:
 
 
 # ================================================================
-# ⑤ 結果表示・ダウンロード
+# ⑥ 結果表示・ダウンロード
 # ================================================================
 if "result_rows" in st.session_state:
     rows = st.session_state["result_rows"]
+    selected_fields = st.session_state.get("selected_fields", OUTPUT_FIELDS)
 
-    st.header("3. 結果")
+    st.header("4. 結果")
 
-    df_out = pd.DataFrame(rows, columns=OUTPUT_FIELDS)
+    df_out = pd.DataFrame(rows)
+    for col in selected_fields:
+        if col not in df_out.columns:
+            df_out[col] = ""
+    df_out = df_out[selected_fields]
 
     # 表示（改行を含む列は省略表示のため先頭200文字に絞る）
-    preview_cols = [c for c in OUTPUT_FIELDS if c not in ("全請求項（英語）", "独立請求項（英語）", "DWPIファミリーメンバー")]
+    preview_cols = [
+        c for c in selected_fields
+        if c not in ("全請求項（英語）", "独立請求項（英語）", "DWPIファミリーメンバー", "DWPIファミリ")
+    ]
     st.dataframe(df_out[preview_cols], width='stretch', height=420) #use_container_width=True
 
     # ---- CSV ダウンロード ----
