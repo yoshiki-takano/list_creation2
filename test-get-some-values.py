@@ -1735,6 +1735,46 @@ def fetch_by_in(field: str, values: list[str], fields: list[str], api_key: str) 
     return out
 
 
+def fetch_by_in_tolerant(field: str, values: list[str], fields: list[str], api_key: str, split_size: int = 80) -> tuple[list[dict], list[str]]:
+    """
+    fetch_by_in() の 400 を値単位で隔離して、処理を継続する。
+    戻り値: (docs, bad_values)
+    """
+    cleaned = [str(v).strip() for v in values if str(v).strip()]
+    if not cleaned:
+        return [], []
+
+    docs: list[dict] = []
+    bad_values: list[str] = []
+
+    def _fetch_chunk(chunk: list[str]) -> None:
+        if not chunk:
+            return
+        try:
+            docs.extend(fetch_by_in(field, chunk, fields, api_key))
+            return
+        except requests.HTTPError as e:
+            status = getattr(e.response, "status_code", None)
+            if status != 400:
+                raise
+
+            if len(chunk) == 1:
+                bad_values.append(chunk[0])
+                printp(f"WARN {field}: skip bad value due to HTTP 400 -> {chunk[0]}")
+                return
+
+            mid = len(chunk) // 2
+            _fetch_chunk(chunk[:mid])
+            _fetch_chunk(chunk[mid:])
+
+    # 再帰深さを抑えるため、先に固定サイズへ分割してから隔離処理
+    for i in range(0, len(cleaned), max(1, int(split_size))):
+        _fetch_chunk(cleaned[i:i + max(1, int(split_size))])
+
+    bad_values = list(OrderedDict.fromkeys(bad_values))
+    return docs, bad_values
+
+
 # ========== 同一レコードの集約 ==========
 def _record_key(doc: dict) -> tuple:
     """同一公開レコードを識別するためのキー。必要に応じて調整可。"""
@@ -1967,8 +2007,10 @@ def _clean_pubnum(pn: str) -> str:
 def build_acc_to_dwpi_family_map(accessions: list[str], api_key: str) -> dict[str, dict]:
     needed = ["DWPI_ACCESSION_NUMBER", "DWPI_PUBLICATION_NUMBER", "PUBLICATION_DATE", "DEAD_ALIVE_STATUS"]
     printp(f"Start DWPI family fetch: {len(accessions)} accessions")
-    docs = fetch_by_in("DWPI_ACCESSION_NUMBER", accessions, needed, api_key)
+    docs, bad_accessions = fetch_by_in_tolerant("DWPI_ACCESSION_NUMBER", accessions, needed, api_key)
     printp(f"DWPI family raw docs: {len(docs)}")
+    if bad_accessions:
+        printp(f"WARN DWPI family: skipped {len(bad_accessions)} bad accession(s) due to HTTP 400")
 
     tmp: dict[str, list[tuple]] = {}
     for idx, d in enumerate(docs, 1):
