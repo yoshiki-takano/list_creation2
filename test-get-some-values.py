@@ -2114,7 +2114,7 @@ def build_output_rows(merged_docs: list[dict],
 
         row = {
             "国コード": country,
-            "ファミリー番号": acc,
+            "ファミリ番号": acc,
             "公報番号": pub,
             "公開日": d.get("PUBLICATION_DATE", ""),
             "ステータス": status_jp,
