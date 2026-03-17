@@ -106,12 +106,12 @@ OPTIONAL_FIELD_DEFAULTS = {
     "その他": False,
     "出願人コード": False,
     "発明者": False,
-    "DWPIタイトル": False,
     "登録日": False,
-    "DSI index": False,
+    "DWPIタイトル": False,
     "DWPI抄録（新規性）": False,
     "DWPI抄録（優位性）": False,
     "DWPI抄録（用途）": False,
+    "DSI index": False,
 }
 
 INPUT_ONLY_FIELDS = {"分類コード", "ランク", "その他"}
@@ -391,11 +391,13 @@ st.caption("必須項目")
 st.write(" / ".join(REQUIRED_FIELDS_DISPLAY))
 
 st.caption("オプション項目")
-optional_cols = st.columns(2)
+optional_cols = st.columns(3)
 selected_optional_fields: list[str] = []
 optional_display_names = list(OPTIONAL_FIELD_DEFAULTS.keys())
+rows_per_col = max(1, (len(optional_display_names) + 2) // 3)
 for i, display_name in enumerate(optional_display_names):
-    col = optional_cols[i % 2]
+    col_idx = min(i // rows_per_col, 2)
+    col = optional_cols[col_idx]
     key = f"opt_{display_name}"
     checked = col.checkbox(display_name, value=OPTIONAL_FIELD_DEFAULTS[display_name], key=key)
     if checked:
