@@ -17,6 +17,10 @@ import pandas as pd
 from openpyxl.styles import Font, Border, Side
 from openpyxl.styles import Alignment
 from openpyxl.utils import get_column_letter
+try:
+    from openpyxl.drawing.image import Image as XLImage
+except Exception:
+    XLImage = None
 
 # ================================================================
 # test-get-some-values.py の処理関数を再利用
@@ -679,6 +683,26 @@ if "result_rows" in st.session_state:
         ws.row_dimensions[1].height = 18
         for row_idx in range(2, ws.max_row + 1):
             ws.row_dimensions[row_idx].height = 80
+
+        # PDFリンク列はURL文字列の代わりにアイコン表示＋リンクを設定
+        pdf_col_idx = None
+        pdf_icon_path = os.path.join(_here, "pdf_icon.png")
+        can_embed_pdf_icon = XLImage is not None and os.path.isfile(pdf_icon_path)
+        if "PDFリンク" in df_out.columns:
+            pdf_col_idx = int(df_out.columns.get_loc("PDFリンク")) + 1
+            for row_idx in range(2, ws.max_row + 1):
+                cell = ws.cell(row=row_idx, column=pdf_col_idx)
+                url = str(cell.value or "").strip()
+                if url.lower().startswith(("http://", "https://")):
+                    if can_embed_pdf_icon:
+                        cell.value = ""
+                        icon = XLImage(pdf_icon_path)
+                        icon.width = 14
+                        icon.height = 14
+                        ws.add_image(icon, f"{get_column_letter(pdf_col_idx)}{row_idx}")
+                    else:
+                        cell.value = "📄"
+                    cell.hyperlink = url
 
         for row in ws.iter_rows(min_row=1, max_row=ws.max_row, min_col=1, max_col=ws.max_column):
             is_header_row = row[0].row == 1
