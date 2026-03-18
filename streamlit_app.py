@@ -120,6 +120,8 @@ OPTIONAL_FIELD_DEFAULTS = {
     "DSI index": False,
 }
 
+DISABLED_OPTIONAL_FIELDS = {"出願人コード", "発明者"}
+
 INPUT_ONLY_FIELDS = {"分類コード", "ランク", "その他", "PDFリンク"}
 
 INPUT_FIELD_CANDIDATES = {
@@ -318,7 +320,8 @@ target_col = None
 
 if uploaded is not None:
     try:
-        if uploaded.name.endswith(".csv"):
+        name_lower = uploaded.name.lower()
+        if name_lower.endswith(".csv"):
             df_in = pd.read_csv(uploaded, dtype=str)
         else:
             df_in = pd.read_excel(uploaded, dtype=str)
@@ -406,8 +409,16 @@ for i, display_name in enumerate(optional_display_names):
     col_idx = min(i // rows_per_col, 2)
     col = optional_cols[col_idx]
     key = f"opt_{display_name}"
-    checked = col.checkbox(display_name, value=OPTIONAL_FIELD_DEFAULTS[display_name], key=key)
-    if checked:
+    is_disabled = display_name in DISABLED_OPTIONAL_FIELDS
+    if is_disabled:
+        st.session_state[key] = False
+    checked = col.checkbox(
+        display_name,
+        value=False if is_disabled else OPTIONAL_FIELD_DEFAULTS[display_name],
+        key=key,
+        disabled=is_disabled,
+    )
+    if checked and not is_disabled:
         selected_optional_fields.append(_to_output_field(display_name))
 
 use_input_priority = st.checkbox(
@@ -646,7 +657,7 @@ if "result_rows" in st.session_state:
     _col_widths = {
         "国コード": 8, "国名コード": 8, "ステータス": 8,
         "ファミリ番号": 12,
-        "公報番号": 14, "公開番号": 14, "登録番号": 14,
+        "公報番号": 16, "公開番号": 16, "登録番号": 16, "出願番号": 16,
         "分類コード": 14, "ランク": 14, "その他": 14,
         "公開日": 11, "出願日": 11, "登録日": 11,
         "出願人/権利者": 30, "特許分類": 30, "優先権情報": 30,
