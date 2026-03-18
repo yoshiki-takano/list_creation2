@@ -74,6 +74,7 @@ REQUIRED_FIELDS_DISPLAY = [
 FIELD_ORDER_DISPLAY = [
     "国コード",
     "ファミリ番号",
+    "PDFリンク",
     "公報番号",
     "分類コード",
     "ランク",
@@ -104,6 +105,7 @@ OPTIONAL_FIELD_DEFAULTS = {
     "分類コード": True,
     "ランク": True,
     "その他": False,
+    "PDFリンク": True,
     "出願人コード": False,
     "発明者": False,
     "登録日": False,
@@ -114,7 +116,7 @@ OPTIONAL_FIELD_DEFAULTS = {
     "DSI index": False,
 }
 
-INPUT_ONLY_FIELDS = {"分類コード", "ランク", "その他"}
+INPUT_ONLY_FIELDS = {"分類コード", "ランク", "その他", "PDFリンク"}
 
 INPUT_FIELD_CANDIDATES = {
     "国コード": ["国コード", "COUNTRY", "COUNTRY_CODE"],
@@ -123,6 +125,7 @@ INPUT_FIELD_CANDIDATES = {
     "分類コード": ["分類コード", "CODE"],
     "ランク": ["ランク", "RANK"],
     "その他": ["その他", "OTHER"],
+    "PDFリンク": ["PDFリンク", "PDF コピー", "PDF copy"],
     "公開日": ["公開日", "PUBLICATION_DATE"],
     "ステータス": ["ステータス", "STATUS", "DEAD_ALIVE_STATUS"],
     "出願人/権利者": ["出願人/権利者", "ASSIGNEE_NAME", "ASSIGNEE"],
