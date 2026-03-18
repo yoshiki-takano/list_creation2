@@ -226,7 +226,7 @@ OUTPUT_FIELDS = [
     "国コード", "ファミリー番号", "公報番号", "公開日", "ステータス", 
     "出願人/権利者", "出願人コード", "発明者", 
     "DWPIタイトル", "公開番号", "登録番号", "登録日",
-    "出願日", "出願番号",  "特許分類", 
+    "出願日", "出願番号", "優先権情報", "特許分類", 
     "DWPIファミリ", 
     "五庁有効ファミリ", "五庁失効ファミリ", "その他ファミリ",
     "DSI index",
@@ -1565,6 +1565,139 @@ def fetch_abstracts_by_guid(guids: list[str], api_key: str) -> dict[str, dict]:
     return out
 
 
+def _to_text_list(value) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple, set)):
+        return [str(x).strip() for x in value if str(x).strip()]
+    s = str(value).strip()
+    return [s] if s else []
+
+
+def _normalize_priority_date(date_value: str) -> str:
+    """優先日を YYYYMMDD に寄せる（数字以外を除去）。"""
+    digits = re.sub(r"\D", "", str(date_value or ""))
+    if len(digits) >= 8:
+        return digits[:8]
+    return digits
+
+
+def _format_priorities_cell(priorities_value) -> str:
+    """PRIORITIES を `NUMBER(DATE) | ...` 形式へ整形する。"""
+    if priorities_value is None:
+        return ""
+
+    pairs: list[str] = []
+
+    def _append_pair(number_value, date_value) -> None:
+        n = str(number_value or "").strip()
+        d = _normalize_priority_date(date_value)
+        if n and d:
+            pairs.append(f"{n}({d})")
+        elif n:
+            pairs.append(n)
+
+    if isinstance(priorities_value, list):
+        for item in priorities_value:
+            if isinstance(item, dict):
+                nums = _to_text_list(item.get("NUMBER") or item.get("number"))
+                dates = _to_text_list(item.get("DATE") or item.get("date"))
+                if nums and dates:
+                    for idx, n in enumerate(nums):
+                        d = dates[idx] if idx < len(dates) else dates[-1]
+                        _append_pair(n, d)
+                else:
+                    for n in nums:
+                        _append_pair(n, "")
+            else:
+                for n in _to_text_list(item):
+                    _append_pair(n, "")
+    elif isinstance(priorities_value, dict):
+        nums = _to_text_list(priorities_value.get("NUMBER") or priorities_value.get("number"))
+        dates = _to_text_list(priorities_value.get("DATE") or priorities_value.get("date"))
+        if nums and dates:
+            for idx, n in enumerate(nums):
+                d = dates[idx] if idx < len(dates) else dates[-1]
+                _append_pair(n, d)
+        else:
+            for n in nums:
+                _append_pair(n, "")
+
+    uniq = list(OrderedDict.fromkeys([p for p in pairs if p]))
+    return " | ".join(uniq)
+
+
+def fetch_priorities_by_guid(guids: list[str], api_key: str) -> dict[str, str]:
+    """
+    Clarivate Patents Document API（/patents/document/json/）で、
+    GUID をキーに PRIORITIES.NUMBER / PRIORITIES.DATE を取得し整形する。
+    戻り値: { GUID: "NUMBER(DATE) | NUMBER(DATE)" }
+    """
+    guids = [str(g).strip() for g in guids if str(g).strip()]
+    if not guids:
+        return {}
+    hdr = _headers(api_key) | {"Accept": "application/json"}
+    out: dict[str, str] = {}
+    with requests.Session() as s:
+        total = len(guids)
+        for i in range(0, total, DOC_BATCH_SIZE):
+            chunk = guids[i:i + DOC_BATCH_SIZE]
+            bidx = i // DOC_BATCH_SIZE + 1
+            bt = (total + DOC_BATCH_SIZE - 1) // DOC_BATCH_SIZE
+            payload = {
+                "GUIDS": chunk,
+                "FIELDS": ["GUID", "PRIORITIES.NUMBER", "PRIORITIES.DATE"],
+            }
+            attempts, delay = 3, 1.0
+            for a in range(1, attempts + 1):
+                try:
+                    printp(f"POST DOC priorities batch {bidx}/{bt} try {a}/{attempts} (size={len(chunk)})")
+                    r = s.post(DOC_API_URL, headers=hdr, json=payload, timeout=TIMEOUT)
+                    r.raise_for_status()
+                    try:
+                        j = r.json()
+                    except ValueError as e:
+                        raise RuntimeError(f"DOC priorities: JSON decode failed status={r.status_code} body={r.text[:300]}") from e
+                    res = j.get("results", {}) or {}
+                    if not isinstance(res, dict):
+                        printp(f"[WARN] DOC priorities: unexpected results type={type(res)}, treating as empty")
+                        res = {}
+
+                    for guid_key, rec in res.items():
+                        pval = rec.get("PRIORITIES")
+                        if pval is None:
+                            # API 実装差異でフラットキーになった場合のフォールバック
+                            pval = {
+                                "NUMBER": rec.get("PRIORITIES.NUMBER"),
+                                "DATE": rec.get("PRIORITIES.DATE"),
+                            }
+                        out[guid_key] = _format_priorities_cell(pval)
+
+                    printp(f"OK  DOC priorities batch {bidx}/{bt}: got {len(res)} records (cum={len(out)})")
+                    break
+                except requests.HTTPError as e:
+                    status = getattr(e.response, "status_code", None)
+                    retriable = status in (408, 429, 500, 502, 503, 504)
+                    printp(f"NG  DOC priorities batch {bidx}/{bt} HTTP {status or ''}: {e}")
+                    if not retriable or a == attempts:
+                        raise
+                    if status == 429:
+                        ra = (getattr(e.response, "headers", None) or {}).get("Retry-After")
+                        wait = float(ra) if ra and str(ra).replace(".", "", 1).isdigit() else delay
+                        time.sleep(wait)
+                        delay *= 2
+                    else:
+                        time.sleep(delay)
+                        delay *= 2
+                except requests.RequestException as e:
+                    printp(f"NG  DOC priorities batch {bidx}/{bt} req error: {e}")
+                    if a == attempts:
+                        raise
+                    time.sleep(delay)
+                    delay *= 2
+    return out
+
+
 # ========== HTTP / API 呼び出し ==========
 def _headers(api_key: str) -> dict:
     return {
@@ -2127,6 +2260,7 @@ def build_output_rows(merged_docs: list[dict],
             "登録日": grant_oldest,
             "出願日": d.get("APPLICATION_DATE", ""),
             "出願番号": app,
+            "優先権情報": d.get("_PRIORITIES", ""),
             "特許分類": tokkyo_bunrui,
             "DWPIファミリ": dwpi_joined,           # 既存列
             "五庁有効ファミリ": five_alive,                 # ★ 追加
@@ -2284,6 +2418,17 @@ def main():
                 d["_ABST_NOVELTY"]   = rec.get("NOVELTY","")
                 d["_ABST_ADVANTAGE"] = rec.get("ADVANTAGE","")
                 d["_ABST_USE"]       = rec.get("USE","")
+
+    # 2.8) GUID をキーに PRIORITIES（NUMBER/DATE）を取得
+    if guids:
+        printp(f"Phase 2.8: fetch PRIORITIES for {len(guids)} GUIDs")
+        priorities_map = fetch_priorities_by_guid(guids, api_key)
+        printp(f"Phase 2.8: priorities_map size={len(priorities_map)}")
+        for d in merged_docs:
+            g = str(d.get("GUID", "")).strip()
+            if not g:
+                continue
+            d["_PRIORITIES"] = priorities_map.get(g, "")
 
 
     # 3) APPLICATION_NUMBER をキーに再検索（PUBLICATION_NUMBER, PATENT_TYPE だけ）

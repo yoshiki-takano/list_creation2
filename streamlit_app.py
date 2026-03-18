@@ -14,6 +14,9 @@ import importlib.util
 import requests
 import streamlit as st
 import pandas as pd
+from openpyxl.styles import Font, Border, Side
+from openpyxl.styles import Alignment
+from openpyxl.utils import get_column_letter
 
 # ================================================================
 # test-get-some-values.py の処理関数を再利用
@@ -36,6 +39,7 @@ aggregate_docs = _mod.aggregate_docs
 merge_heavy_fields = _mod.merge_heavy_fields
 fetch_claims_by_guid = _mod.fetch_claims_by_guid
 fetch_abstracts_by_guid = _mod.fetch_abstracts_by_guid
+fetch_priorities_by_guid = _mod.fetch_priorities_by_guid
 build_appnum_to_pub_map = _mod.build_appnum_to_pub_map
 build_acc_to_dwpi_family_map = _mod.build_acc_to_dwpi_family_map
 build_output_rows = _mod.build_output_rows
@@ -64,6 +68,7 @@ REQUIRED_FIELDS_DISPLAY = [
     "登録番号",
     "出願日",
     "出願番号",
+    "優先権情報",
     "特許分類",
     "DWPIファミリ",
     "五庁有効ファミリ",
@@ -90,6 +95,7 @@ FIELD_ORDER_DISPLAY = [
     "登録日",
     "出願日",
     "出願番号",
+    "優先権情報",
     "特許分類",
     "DWPIファミリ",
     "五庁有効ファミリ",
@@ -529,8 +535,20 @@ def run_pipeline(pub_numbers: list[str], api_key: str, include_dwpi_abstract: bo
     else:
         progress.progress(75, text="Phase 2.7 スキップ")
 
+    # Phase 2.8 Priorities
+    if guids:
+        progress.progress(76, text="Phase 2.8: 優先権情報取得中...")
+        priorities_map = fetch_priorities_by_guid(guids, api_key)
+        for d in merged_docs:
+            g = str(d.get("GUID", "")).strip()
+            if not g:
+                continue
+            d["_PRIORITIES"] = priorities_map.get(g, "")
+    else:
+        progress.progress(76, text="Phase 2.8 スキップ")
+
     # Phase 3 Application Number map
-    progress.progress(76, text="Phase 3: 出願番号マップ構築中...")
+    progress.progress(77, text="Phase 3: 出願番号マップ構築中...")
     app_numbers = list(OrderedDict.fromkeys(
         str(d.get("APPLICATION_NUMBER", "")).strip()
         for d in merged_docs
@@ -622,6 +640,53 @@ if "result_rows" in st.session_state:
     xlsx_buf = io.BytesIO()
     with pd.ExcelWriter(xlsx_buf, engine="openpyxl") as writer:
         df_out.to_excel(writer, index=False, sheet_name="結果")
+        ws = writer.book["結果"]
+        header_font = Font(name="Meiryo UI", size=10, bold=True)
+        body_font = Font(name="Meiryo UI", size=10, bold=False)
+        body_alignment = Alignment(vertical="top", wrap_text=True)
+        thin = Side(style="thin", color="000000")
+        all_border = Border(left=thin, right=thin, top=thin, bottom=thin)
+
+        # 列幅設定（存在する列のみ適用）
+        column_widths = {
+            "国コード": 8,
+            "国名コード": 8,
+            "ステータス": 8,
+            "ファミリ番号": 12,
+            "公報番号": 14,
+            "公開番号": 14,
+            "登録番号": 14,
+            "分類コード": 14,
+            "ランク": 14,
+            "その他": 14,
+            "公開日": 11,
+            "出願日": 11,
+            "登録日": 11,
+            "出願人/権利者": 30,
+            "特許分類": 30,
+            "優先権情報": 30,
+            "五庁有効ファミリ": 30,
+            "五庁失効ファミリ": 30,
+            "その他ファミリ": 30,
+            "DWPIファミリ": 30,
+        }
+        for col_idx, col_name in enumerate(df_out.columns, start=1):
+            width = column_widths.get(str(col_name))
+            if width is not None:
+                ws.column_dimensions[get_column_letter(col_idx)].width = width
+
+        # 行高設定: タイトル行は18、データ行は80
+        ws.row_dimensions[1].height = 18
+        for row_idx in range(2, ws.max_row + 1):
+            ws.row_dimensions[row_idx].height = 80
+
+        for row in ws.iter_rows(min_row=1, max_row=ws.max_row, min_col=1, max_col=ws.max_column):
+            is_header_row = row[0].row == 1
+            for cell in row:
+                cell.font = header_font if is_header_row else body_font
+                cell.border = all_border
+                if not is_header_row:
+                    cell.alignment = body_alignment
     st.download_button(
         label="⬇️ Excel ダウンロード",
         data=xlsx_buf.getvalue(),
