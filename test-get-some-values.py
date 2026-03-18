@@ -224,7 +224,7 @@ FIELDS_REQ_HEAVY = [
 # ★ CPC_CURRENT / JP_CLASS_FI_CODE は「表示しない」ため含めない。
 OUTPUT_FIELDS = [
     "国コード", "ファミリー番号", "公報番号", "公開日", "ステータス", 
-    "出願人/権利者", "出願人コード", "発明者", 
+    "出願人/権利者", "タイトル", "出願人コード", "発明者", 
     "DWPIタイトル", "公開番号", "登録番号", "登録日",
     "出願日", "出願番号", "優先権情報", "特許分類", 
     "DWPIファミリ", 
@@ -1698,6 +1698,112 @@ def fetch_priorities_by_guid(guids: list[str], api_key: str) -> dict[str, str]:
     return out
 
 
+def _format_titles_cell(titles_value) -> str:
+    """TITLES を `text | text` 形式へ整形する。"""
+    if titles_value is None:
+        return ""
+
+    texts: list[str] = []
+
+    def _append_texts(value) -> None:
+        if value is None:
+            return
+        if isinstance(value, str):
+            s = value.strip()
+            if s:
+                texts.append(s)
+            return
+        if isinstance(value, (list, tuple, set)):
+            for x in value:
+                _append_texts(x)
+            return
+        if isinstance(value, dict):
+            # よく出る構造: {"mat": {"en": "..."}, "docdb": {"en": "..."}, ...}
+            preferred = ["TEXT", "text", "en", "ja", "orig", "mat", "docdb"]
+            for k in preferred:
+                if k in value:
+                    _append_texts(value.get(k))
+            for k, v in value.items():
+                if k not in preferred:
+                    _append_texts(v)
+            return
+        s = str(value).strip()
+        if s:
+            texts.append(s)
+
+    _append_texts(titles_value)
+
+    uniq = list(OrderedDict.fromkeys([t for t in texts if t]))
+    return " | ".join(uniq)
+
+
+def fetch_titles_by_guid(guids: list[str], api_key: str) -> dict[str, str]:
+    """
+    Clarivate Patents Document API（/patents/document/json/）で、
+    GUID をキーに TITLES.TEXT を取得して整形する。
+    戻り値: { GUID: "TITLE" }
+    """
+    guids = [str(g).strip() for g in guids if str(g).strip()]
+    if not guids:
+        return {}
+    hdr = _headers(api_key) | {"Accept": "application/json"}
+    out: dict[str, str] = {}
+    with requests.Session() as s:
+        total = len(guids)
+        for i in range(0, total, DOC_BATCH_SIZE):
+            chunk = guids[i:i + DOC_BATCH_SIZE]
+            bidx = i // DOC_BATCH_SIZE + 1
+            bt = (total + DOC_BATCH_SIZE - 1) // DOC_BATCH_SIZE
+            payload = {
+                "GUIDS": chunk,
+                "FIELDS": ["GUID", "TITLES", "TITLES.TEXT"],
+            }
+            attempts, delay = 3, 1.0
+            for a in range(1, attempts + 1):
+                try:
+                    printp(f"POST DOC titles batch {bidx}/{bt} try {a}/{attempts} (size={len(chunk)})")
+                    r = s.post(DOC_API_URL, headers=hdr, json=payload, timeout=TIMEOUT)
+                    r.raise_for_status()
+                    try:
+                        j = r.json()
+                    except ValueError as e:
+                        raise RuntimeError(f"DOC titles: JSON decode failed status={r.status_code} body={r.text[:300]}") from e
+                    res = j.get("results", {}) or {}
+                    if not isinstance(res, dict):
+                        printp(f"[WARN] DOC titles: unexpected results type={type(res)}, treating as empty")
+                        res = {}
+
+                    for guid_key, rec in res.items():
+                        tval = rec.get("TITLES")
+                        if tval is None:
+                            tval = rec.get("TITLES.TEXT")
+                        out[guid_key] = _format_titles_cell(tval)
+
+                    printp(f"OK  DOC titles batch {bidx}/{bt}: got {len(res)} records (cum={len(out)})")
+                    break
+                except requests.HTTPError as e:
+                    status = getattr(e.response, "status_code", None)
+                    retriable = status in (408, 429, 500, 502, 503, 504)
+                    printp(f"NG  DOC titles batch {bidx}/{bt} HTTP {status or ''}: {e}")
+                    if not retriable or a == attempts:
+                        raise
+                    if status == 429:
+                        ra = (getattr(e.response, "headers", None) or {}).get("Retry-After")
+                        wait = float(ra) if ra and str(ra).replace(".", "", 1).isdigit() else delay
+                        time.sleep(wait)
+                        delay *= 2
+                    else:
+                        time.sleep(delay)
+                        delay *= 2
+                except requests.RequestException as e:
+                    printp(f"NG  DOC titles batch {bidx}/{bt} req error: {e}")
+                    if a == attempts:
+                        raise
+                    time.sleep(delay)
+                    delay *= 2
+    return out
+
+
 # ========== HTTP / API 呼び出し ==========
 def _headers(api_key: str) -> dict:
     return {
@@ -2252,6 +2358,7 @@ def build_output_rows(merged_docs: list[dict],
             "公開日": d.get("PUBLICATION_DATE", ""),
             "ステータス": status_jp,
             "出願人/権利者": assignee_joined, # d.get("ASSIGNEE_NAME", ""),
+            "タイトル": d.get("_TITLE", ""),
             "出願人コード": assignee_code_joined, # " | ".join(OrderedDict.fromkeys(d.get("_ASSIGNEE_CODE_CANDIDATES", []))),
             "発明者": inventor_joined,
             "DWPIタイトル": d.get("DWPI_TITLE", ""),
@@ -2429,6 +2536,17 @@ def main():
             if not g:
                 continue
             d["_PRIORITIES"] = priorities_map.get(g, "")
+
+    # 2.9) GUID をキーに TITLES.TEXT を取得
+    if guids:
+        printp(f"Phase 2.9: fetch TITLES for {len(guids)} GUIDs")
+        titles_map = fetch_titles_by_guid(guids, api_key)
+        printp(f"Phase 2.9: titles_map size={len(titles_map)}")
+        for d in merged_docs:
+            g = str(d.get("GUID", "")).strip()
+            if not g:
+                continue
+            d["_TITLE"] = titles_map.get(g, "")
 
 
     # 3) APPLICATION_NUMBER をキーに再検索（PUBLICATION_NUMBER, PATENT_TYPE だけ）

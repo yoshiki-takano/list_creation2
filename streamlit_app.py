@@ -38,6 +38,7 @@ merge_heavy_fields = _mod.merge_heavy_fields
 fetch_claims_by_guid = _mod.fetch_claims_by_guid
 fetch_abstracts_by_guid = _mod.fetch_abstracts_by_guid
 fetch_priorities_by_guid = _mod.fetch_priorities_by_guid
+fetch_titles_by_guid = _mod.fetch_titles_by_guid
 build_appnum_to_pub_map = _mod.build_appnum_to_pub_map
 build_acc_to_dwpi_family_map = _mod.build_acc_to_dwpi_family_map
 build_output_rows = _mod.build_output_rows
@@ -62,6 +63,7 @@ REQUIRED_FIELDS_DISPLAY = [
     "公開日",
     "ステータス",
     "出願人/権利者",
+    "タイトル",
     "公開番号",
     "登録番号",
     "出願日",
@@ -85,6 +87,7 @@ FIELD_ORDER_DISPLAY = [
     "公開日",
     "ステータス",
     "出願人/権利者",
+    "タイトル",
     "出願人コード",
     "発明者",
     "DWPIタイトル",
@@ -135,6 +138,7 @@ INPUT_FIELD_CANDIDATES = {
     "公開日": ["公開日", "PUBLICATION_DATE"],
     "ステータス": ["ステータス", "STATUS", "DEAD_ALIVE_STATUS"],
     "出願人/権利者": ["出願人/権利者", "ASSIGNEE_NAME", "ASSIGNEE"],
+    "タイトル": ["タイトル", "TITLE", "TITLES.TEXT"],
     "出願人コード": ["出願人コード", "ASSIGNEE_CODE"],
     "発明者": ["発明者", "INVENTOR", "INVENTOR_NAME"],
     "DWPIタイトル": ["DWPIタイトル", "DWPI_TITLE"],
@@ -556,8 +560,20 @@ def run_pipeline(pub_numbers: list[str], api_key: str, include_dwpi_abstract: bo
     else:
         progress.progress(76, text="Phase 2.8 スキップ")
 
+    # Phase 2.9 Titles
+    if guids:
+        progress.progress(77, text="Phase 2.9: タイトル取得中...")
+        titles_map = fetch_titles_by_guid(guids, api_key)
+        for d in merged_docs:
+            g = str(d.get("GUID", "")).strip()
+            if not g:
+                continue
+            d["_TITLE"] = titles_map.get(g, "")
+    else:
+        progress.progress(77, text="Phase 2.9 スキップ")
+
     # Phase 3 Application Number map
-    progress.progress(77, text="Phase 3: 出願番号マップ構築中...")
+    progress.progress(80, text="Phase 3: 出願番号マップ構築中...")
     app_numbers = list(OrderedDict.fromkeys(
         str(d.get("APPLICATION_NUMBER", "")).strip()
         for d in merged_docs
@@ -664,6 +680,7 @@ if "result_rows" in st.session_state:
         "五庁有効ファミリ": 30, "五庁失効ファミリ": 30, "その他ファミリ": 30,
         "DWPIファミリ": 30,
         "PDFリンク": 5,
+        "タイトル": 36,"DWPIタイトル": 36,
     }
     cols = list(df_out.columns)
     pdf_col_idx = cols.index("PDFリンク") if "PDFリンク" in cols else None
