@@ -14,13 +14,7 @@ import importlib.util
 import requests
 import streamlit as st
 import pandas as pd
-from openpyxl.styles import Font, Border, Side
-from openpyxl.styles import Alignment
-from openpyxl.utils import get_column_letter
-try:
-    from openpyxl.drawing.image import Image as XLImage
-except Exception:
-    XLImage = None
+import xlsxwriter
 
 # ================================================================
 # test-get-some-values.py の処理関数を再利用
@@ -630,6 +624,92 @@ if "result_rows" in st.session_state:
     ]
     st.dataframe(df_out[preview_cols], width='stretch', height=420) #use_container_width=True
 
+    # ---- Excel ダウンロード ----
+    xlsx_buf = io.BytesIO()
+    workbook = xlsxwriter.Workbook(xlsx_buf, {'in_memory': True})
+    worksheet = workbook.add_worksheet("結果")
+
+    fmt_header = workbook.add_format({
+        'font_name': 'Meiryo UI', 'font_size': 10, 'bold': True,
+        'border': 1, 'valign': 'vcenter',
+    })
+    fmt_body = workbook.add_format({
+        'font_name': 'Meiryo UI', 'font_size': 10,
+        'border': 1, 'valign': 'top', 'text_wrap': True,
+    })
+    fmt_pdf_fallback = workbook.add_format({
+        'font_name': 'Meiryo UI', 'font_size': 10,
+        'border': 1, 'valign': 'vcenter', 'align': 'center',
+        'font_color': '#0563C1', 'underline': True,
+    })
+
+    _col_widths = {
+        "国コード": 8, "国名コード": 8, "ステータス": 8,
+        "ファミリ番号": 12,
+        "公報番号": 14, "公開番号": 14, "登録番号": 14,
+        "分類コード": 14, "ランク": 14, "その他": 14,
+        "公開日": 11, "出願日": 11, "登録日": 11,
+        "出願人/権利者": 30, "特許分類": 30, "優先権情報": 30,
+        "五庁有効ファミリ": 30, "五庁失効ファミリ": 30, "その他ファミリ": 30,
+        "DWPIファミリ": 30,
+        "PDFリンク": 5,
+    }
+    cols = list(df_out.columns)
+    pdf_col_idx = cols.index("PDFリンク") if "PDFリンク" in cols else None
+    for ci, cname in enumerate(cols):
+        worksheet.set_column(ci, ci, _col_widths.get(str(cname), 10))
+
+    # ヘッダー行
+    worksheet.set_row(0, 18)
+    for ci, cname in enumerate(cols):
+        worksheet.write(0, ci, cname, fmt_header)
+
+    # PDF アイコンファイル確認
+    pdf_icon_path = os.path.join(_here, "pdf_icon.png")
+    can_embed_pdf_icon = os.path.isfile(pdf_icon_path)
+
+    # データ行
+    for ri, row_dict in enumerate(df_out.to_dict('records'), start=1):
+        worksheet.set_row(ri, 80)
+        for ci, cname in enumerate(cols):
+            raw = row_dict.get(cname)
+            try:
+                is_na = pd.isna(raw)
+            except (TypeError, ValueError):
+                is_na = False
+            val = "" if is_na else str(raw)
+
+            if pdf_col_idx is not None and ci == pdf_col_idx:
+                url = val.strip()
+                if url.lower().startswith(("http://", "https://")):
+                    # 空セルを書いて罫線を保持
+                    worksheet.write(ri, ci, "", fmt_body)
+                    if can_embed_pdf_icon:
+                        # 画像自体にハイパーリンクを埋め込む
+                        worksheet.insert_image(ri, ci, pdf_icon_path, {
+                            'url': url,
+                            'x_scale': 1,
+                            'y_scale': 1,
+                            'x_offset': 4,
+                            'y_offset': 4,
+                        })
+                    else:
+                        # アイコン未配置時は「📄」テキストリンク
+                        worksheet.write_url(ri, ci, url, fmt_pdf_fallback, "📄")
+                else:
+                    worksheet.write(ri, ci, val, fmt_body)
+            else:
+                worksheet.write(ri, ci, val, fmt_body)
+
+    workbook.close()
+    xlsx_buf.seek(0)
+    st.download_button(
+        label="⬇️ Excel ダウンロード",
+        data=xlsx_buf.getvalue(),
+        file_name="result.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+
     # ---- CSV ダウンロード ----
     csv_buf = io.StringIO()
     df_out.to_csv(csv_buf, index=False, encoding="utf-8-sig")
@@ -638,82 +718,4 @@ if "result_rows" in st.session_state:
         data=csv_buf.getvalue().encode("utf-8-sig"),
         file_name="result.csv",
         mime="text/csv",
-    )
-
-    # ---- Excel ダウンロード ----
-    xlsx_buf = io.BytesIO()
-    with pd.ExcelWriter(xlsx_buf, engine="openpyxl") as writer:
-        df_out.to_excel(writer, index=False, sheet_name="結果")
-        ws = writer.book["結果"]
-        header_font = Font(name="Meiryo UI", size=10, bold=True)
-        body_font = Font(name="Meiryo UI", size=10, bold=False)
-        body_alignment = Alignment(vertical="top", wrap_text=True)
-        thin = Side(style="thin", color="000000")
-        all_border = Border(left=thin, right=thin, top=thin, bottom=thin)
-
-        # 列幅設定（存在する列のみ適用）
-        column_widths = {
-            "国コード": 8,
-            "国名コード": 8,
-            "ステータス": 8,
-            "ファミリ番号": 12,
-            "公報番号": 14,
-            "公開番号": 14,
-            "登録番号": 14,
-            "分類コード": 14,
-            "ランク": 14,
-            "その他": 14,
-            "公開日": 11,
-            "出願日": 11,
-            "登録日": 11,
-            "出願人/権利者": 30,
-            "特許分類": 30,
-            "優先権情報": 30,
-            "五庁有効ファミリ": 30,
-            "五庁失効ファミリ": 30,
-            "その他ファミリ": 30,
-            "DWPIファミリ": 30,
-        }
-        for col_idx, col_name in enumerate(df_out.columns, start=1):
-            width = column_widths.get(str(col_name))
-            if width is not None:
-                ws.column_dimensions[get_column_letter(col_idx)].width = width
-
-        # 行高設定: タイトル行は18、データ行は80
-        ws.row_dimensions[1].height = 18
-        for row_idx in range(2, ws.max_row + 1):
-            ws.row_dimensions[row_idx].height = 80
-
-        # PDFリンク列はURL文字列の代わりにアイコン表示＋リンクを設定
-        pdf_col_idx = None
-        pdf_icon_path = os.path.join(_here, "pdf_icon.png")
-        can_embed_pdf_icon = XLImage is not None and os.path.isfile(pdf_icon_path)
-        if "PDFリンク" in df_out.columns:
-            pdf_col_idx = int(df_out.columns.get_loc("PDFリンク")) + 1
-            for row_idx in range(2, ws.max_row + 1):
-                cell = ws.cell(row=row_idx, column=pdf_col_idx)
-                url = str(cell.value or "").strip()
-                if url.lower().startswith(("http://", "https://")):
-                    if can_embed_pdf_icon:
-                        cell.value = ""
-                        icon = XLImage(pdf_icon_path)
-                        icon.width = 14
-                        icon.height = 14
-                        ws.add_image(icon, f"{get_column_letter(pdf_col_idx)}{row_idx}")
-                    else:
-                        cell.value = "📄"
-                    cell.hyperlink = url
-
-        for row in ws.iter_rows(min_row=1, max_row=ws.max_row, min_col=1, max_col=ws.max_column):
-            is_header_row = row[0].row == 1
-            for cell in row:
-                cell.font = header_font if is_header_row else body_font
-                cell.border = all_border
-                if not is_header_row:
-                    cell.alignment = body_alignment
-    st.download_button(
-        label="⬇️ Excel ダウンロード",
-        data=xlsx_buf.getvalue(),
-        file_name="result.xlsx",
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
