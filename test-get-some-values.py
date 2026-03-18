@@ -1699,7 +1699,7 @@ def fetch_priorities_by_guid(guids: list[str], api_key: str) -> dict[str, str]:
 
 
 def _format_titles_cell(titles_value) -> str:
-    """TITLES を `text | text` 形式へ整形する。"""
+    """TITLES からタイトルを抽出し、先頭1件のみ返す。"""
     if titles_value is None:
         return ""
 
@@ -1734,7 +1734,7 @@ def _format_titles_cell(titles_value) -> str:
     _append_texts(titles_value)
 
     uniq = list(OrderedDict.fromkeys([t for t in texts if t]))
-    return " | ".join(uniq)
+    return uniq[0] if uniq else ""
 
 
 def fetch_titles_by_guid(guids: list[str], api_key: str) -> dict[str, str]:
