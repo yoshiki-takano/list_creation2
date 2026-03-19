@@ -10,6 +10,7 @@ import io
 import os
 import sys
 import re
+import time
 import importlib.util
 import requests
 import streamlit as st
@@ -38,7 +39,6 @@ merge_heavy_fields = _mod.merge_heavy_fields
 fetch_claims_by_guid = _mod.fetch_claims_by_guid
 fetch_abstracts_by_guid = _mod.fetch_abstracts_by_guid
 fetch_priorities_by_guid = _mod.fetch_priorities_by_guid
-fetch_titles_by_guid = _mod.fetch_titles_by_guid
 build_appnum_to_pub_map = _mod.build_appnum_to_pub_map
 build_acc_to_dwpi_family_map = _mod.build_acc_to_dwpi_family_map
 build_output_rows = _mod.build_output_rows
@@ -166,6 +166,122 @@ def _to_output_field(display_name: str) -> str:
 def _norm_col_name(name: str) -> str:
     s = str(name).strip().upper()
     return re.sub(r"[\s_]+", "", s)
+
+
+def _titles_to_text_list(value) -> list[str]:
+    out: list[str] = []
+    if value is None:
+        return out
+    if isinstance(value, str):
+        s = value.strip()
+        return [s] if s else []
+    if isinstance(value, (list, tuple, set)):
+        for x in value:
+            out.extend(_titles_to_text_list(x))
+        return out
+    if isinstance(value, dict):
+        for v in value.values():
+            out.extend(_titles_to_text_list(v))
+        return out
+    s = str(value).strip()
+    return [s] if s else []
+
+
+def _pick_title_lang(node, lang_preferred: str = "en") -> list[str]:
+    if node is None:
+        return []
+    if isinstance(node, dict):
+        if lang_preferred in node:
+            vals = _titles_to_text_list(node.get(lang_preferred))
+            if vals:
+                return vals
+        out: list[str] = []
+        for v in node.values():
+            out.extend(_titles_to_text_list(v))
+        return out
+    return _titles_to_text_list(node)
+
+
+def _format_title_by_priority(titles_value, title_first_value) -> str:
+    """採用順: TITLES.TEXT > orig.en > mat.en > docdb.en > native.en"""
+    candidates: list[str] = []
+    candidates.extend(_titles_to_text_list(title_first_value))
+
+    if isinstance(titles_value, dict):
+        for key in ("orig", "mat", "docdb", "native"):
+            if key in titles_value:
+                candidates.extend(_pick_title_lang(titles_value.get(key), lang_preferred="en"))
+    else:
+        candidates.extend(_titles_to_text_list(titles_value))
+
+    uniq = list(OrderedDict.fromkeys([c for c in candidates if c]))
+    return uniq[0] if uniq else ""
+
+
+def fetch_titles_by_guid(guids: list[str], api_key: str) -> dict[str, str]:
+    """Streamlit 側のタイトル取得（採用順をUI要件に合わせる）。"""
+    guids = list(OrderedDict.fromkeys(
+        str(g).strip()
+        for g in guids
+        if str(g).strip()
+    ))
+    if not guids:
+        return {}
+
+    doc_api_url = getattr(_mod, "DOC_API_URL", "https://api.clarivate.com/patents/document/json/")
+    doc_batch_size = int(getattr(_mod, "DOC_BATCH_SIZE", 40))
+    timeout = getattr(_mod, "TIMEOUT", (10, 60))
+    hdr = {
+        "X-ApiKey": api_key,
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+
+    out: dict[str, str] = {}
+    with requests.Session() as s:
+        total = len(guids)
+        for i in range(0, total, doc_batch_size):
+            chunk = guids[i:i + doc_batch_size]
+            payload = {
+                "GUIDS": chunk,
+                "FIELDS": ["GUID", "TITLES", "TITLES.TEXT"],
+            }
+            attempts, delay = 3, 1.0
+            for a in range(1, attempts + 1):
+                try:
+                    r = s.post(doc_api_url, headers=hdr, json=payload, timeout=timeout)
+                    r.raise_for_status()
+                    j = r.json()
+                    res = j.get("results", {}) or {}
+                    if not isinstance(res, dict):
+                        res = {}
+                    for guid_key, rec in res.items():
+                        if not isinstance(rec, dict):
+                            rec = {}
+                        titles_raw = rec.get("TITLES")
+                        titles_text_raw = rec.get("TITLES.TEXT")
+                        if titles_raw is None and titles_text_raw is not None:
+                            titles_raw = titles_text_raw
+                        out[str(guid_key)] = _format_title_by_priority(titles_raw, titles_text_raw)
+                    break
+                except requests.HTTPError as e:
+                    status = getattr(e.response, "status_code", None)
+                    retriable = status in (408, 429, 500, 502, 503, 504)
+                    if (not retriable) or (a == attempts):
+                        raise
+                    if status == 429:
+                        ra = (getattr(e.response, "headers", None) or {}).get("Retry-After")
+                        wait = float(ra) if ra and str(ra).replace(".", "", 1).isdigit() else delay
+                        time.sleep(wait)
+                    else:
+                        time.sleep(delay)
+                    delay *= 2
+                except requests.RequestException:
+                    if a == attempts:
+                        raise
+                    time.sleep(delay)
+                    delay *= 2
+    return out
 
 
 def _build_input_record_map(df: pd.DataFrame, publication_col: str) -> dict[str, dict]:
