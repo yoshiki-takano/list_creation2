@@ -240,7 +240,6 @@ def fetch_assignee_by_publication(
         "PUBLICATION_NUMBER",
         "ASSIGNEE_NAME",
         "DWPI_ASSIGNEE_NAME",
-        "INVENTOR_NAME",
         "GUID",
         "DWPI_ACCESSION_NUMBER",
     ]
@@ -256,7 +255,6 @@ def fetch_assignee_by_dwpi_accession(
         "DWPI_ACCESSION_NUMBER",
         "DWPI_ASSIGNEE_NAME",
         "ASSIGNEE_NAME",
-        "INVENTOR_NAME",
         "GUID",
         "PUBLICATION_NUMBER",
     ]
@@ -283,7 +281,7 @@ def fetch_document_assignees_by_guid(
         chunk = guids[i:i + DOC_BATCH_SIZE]
         payload = {
             "GUIDS": chunk,
-            "FIELDS": ["GUID", "DWPI_ASSIGNEES", "ASSIGNEE_NAMES", "ASSIGNEES_ORIGINAL", "INVENTORS"],
+            "FIELDS": ["GUID", "DWPI_ASSIGNEES", "ASSIGNEE_NAMES", "ASSIGNEES_ORIGINAL"],
         }
         j = _post_with_retry(
             session=session,
@@ -301,7 +299,6 @@ def fetch_document_assignees_by_guid(
                     "DWPI_ASSIGNEES": rec.get("DWPI_ASSIGNEES"),
                     "ASSIGNEE_NAMES": rec.get("ASSIGNEE_NAMES"),
                     "ASSIGNEES_ORIGINAL": rec.get("ASSIGNEES_ORIGINAL"),
-                    "INVENTORS": rec.get("INVENTORS"),
                 }
     return out
 
