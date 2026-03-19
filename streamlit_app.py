@@ -797,6 +797,7 @@ if "result_rows" in st.session_state:
         "DWPIファミリ": 30,
         "PDFリンク": 5,
         "タイトル": 36,"DWPIタイトル": 36,
+        "DWPI抄録（新規性）":36, "DWPI抄録（優位性）":36, "DWPI抄録（用途）":36,
     }
     cols = list(df_out.columns)
     pdf_col_idx = cols.index("PDFリンク") if "PDFリンク" in cols else None
