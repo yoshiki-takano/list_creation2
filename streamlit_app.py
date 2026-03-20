@@ -1013,6 +1013,7 @@ if "result_rows" in st.session_state:
                         # 画像自体にハイパーリンクを埋め込む
                         worksheet.insert_image(ri, ci, pdf_icon_path, {
                             'url': url,
+                            'object_position': 1,
                             'x_scale': 1,
                             'y_scale': 1,
                             'x_offset': 4,
