@@ -15,6 +15,7 @@ import tempfile
 import importlib.util
 import requests
 import streamlit as st
+from streamlit import column_config
 import pandas as pd
 import xlsxwriter
 
@@ -922,12 +923,33 @@ if "result_rows" in st.session_state:
             df_out[col] = ""
     df_out = df_out[selected_fields]
 
+    # 列幅定義（画面表示・Excel出力で共用）
+    _col_widths = {
+        "国コード": 8, "国名コード": 8, "ステータス": 8,
+        "ファミリ番号": 12,
+        "公報番号": 16, "公開番号": 16, "登録番号": 16, "出願番号": 16,
+        "分類コード": 14, "ランク": 14, "その他": 14,
+        "公開日": 11, "出願日": 11, "登録日": 11,
+        "出願人/権利者": 30, "特許分類": 30, "優先権情報": 30,
+        "五庁有効ファミリ": 30, "五庁失効ファミリ": 30, "その他ファミリ": 30,
+        "DWPIファミリ": 30, "発明者": 20,
+        "PDFリンク": 5,
+        "タイトル": 36, "DWPIタイトル": 36,
+        "DWPI抄録（新規性）": 36, "DWPI抄録（優位性）": 36, "DWPI抄録（用途）": 36,
+    }
+
     # 表示（改行を含む列は省略表示のため先頭200文字に絞る）
     preview_cols = [
         c for c in selected_fields
         if c not in ("全請求項（英語）", "独立請求項（英語）", "DWPIファミリーメンバー", "DWPIファミリ")
     ]
-    st.dataframe(df_out[preview_cols], width='stretch', height=420) #use_container_width=True
+
+    # column_config で全列を統一幅に設定
+    col_config_dict = {}
+    for col_name in preview_cols:
+        col_config_dict[col_name] = column_config.Column(width="small")
+
+    st.dataframe(df_out[preview_cols], column_config=col_config_dict, use_container_width=False, height=420)
 
     # ---- Excel ダウンロード ----
     xlsx_buf = io.BytesIO()
@@ -953,26 +975,13 @@ if "result_rows" in st.session_state:
         'font_color': '#0563C1', 'underline': True,
     })
 
-    _col_widths = {
-        "国コード": 8, "国名コード": 8, "ステータス": 8,
-        "ファミリ番号": 12,
-        "公報番号": 16, "公開番号": 16, "登録番号": 16, "出願番号": 16,
-        "分類コード": 14, "ランク": 14, "その他": 14,
-        "公開日": 11, "出願日": 11, "登録日": 11,
-        "出願人/権利者": 30, "特許分類": 30, "優先権情報": 30,
-        "五庁有効ファミリ": 30, "五庁失効ファミリ": 30, "その他ファミリ": 30,
-        "DWPIファミリ": 30, "発明者": 20,
-        "PDFリンク": 5,
-        "タイトル": 36,"DWPIタイトル": 36,
-        "DWPI抄録（新規性）":36, "DWPI抄録（優位性）":36, "DWPI抄録（用途）":36,
-    }
     cols = list(df_out.columns)
     pdf_col_idx = cols.index("PDFリンク") if "PDFリンク" in cols else None
     pub_col_idx = cols.index("公報番号") if "公報番号" in cols else None
     for ci, cname in enumerate(cols):
         worksheet.set_column(ci, ci, _col_widths.get(str(cname), 10))
 
-    # 先頭行を固定（Freeze top row）
+    # 先頭行を固定（Freeze panes）
     worksheet.freeze_panes(1, 0)
 
     # ヘッダー行
