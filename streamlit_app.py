@@ -123,7 +123,7 @@ OPTIONAL_FIELD_DEFAULTS = {
     "DSI index": False,
 }
 
-DISABLED_OPTIONAL_FIELDS = {"出願人コード", "発明者"}
+DISABLED_OPTIONAL_FIELDS = set()
 
 INPUT_ONLY_FIELDS = {"分類コード", "ランク", "その他", "PDFリンク"}
 
