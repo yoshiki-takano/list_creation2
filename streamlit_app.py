@@ -949,7 +949,7 @@ if "result_rows" in st.session_state:
     for col_name in preview_cols:
         col_config_dict[col_name] = column_config.Column(width="small")
 
-    st.dataframe(df_out[preview_cols], column_config=col_config_dict, use_container_width=False, height=420)
+    st.dataframe(df_out[preview_cols], column_config=col_config_dict, width='stretch', height=420)
 
     # ---- Excel ダウンロード ----
     xlsx_buf = io.BytesIO()
