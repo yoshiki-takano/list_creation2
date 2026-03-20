@@ -11,6 +11,7 @@ import os
 import sys
 import re
 import time
+import tempfile
 import importlib.util
 import requests
 import streamlit as st
@@ -27,6 +28,12 @@ _spec = importlib.util.spec_from_file_location("test_get_some_values", _mod_path
 _mod = importlib.util.module_from_spec(_spec)
 sys.modules["test_get_some_values"] = _mod
 _spec.loader.exec_module(_mod)
+
+_pub_link_mod_path = os.path.join(_here, "extract_pub_links_from_excel.py")
+_pub_link_spec = importlib.util.spec_from_file_location("extract_pub_links_from_excel", _pub_link_mod_path)
+_pub_link_mod = importlib.util.module_from_spec(_pub_link_spec)
+sys.modules["extract_pub_links_from_excel"] = _pub_link_mod
+_pub_link_spec.loader.exec_module(_pub_link_mod)
 
 # Pylance の reportMissingImports 回避のため、動的ロード済みモジュールから参照を束縛する
 OUTPUT_FIELDS = _mod.OUTPUT_FIELDS
@@ -488,6 +495,50 @@ def _extract_publication_numbers(series: pd.Series) -> tuple[list[str], list[str
     return valid, invalid
 
 
+def _extract_pub_links_from_uploaded_excel(
+    uploaded_file,
+    source_df: pd.DataFrame,
+    publication_col: str,
+) -> dict[str, str]:
+    """入力Excelの公報番号セルに埋め込まれたリンクを抽出して pub->url へ変換する。"""
+    name_lower = str(getattr(uploaded_file, "name", "")).lower()
+    if not (name_lower.endswith(".xlsx") or name_lower.endswith(".xlsm")):
+        return {}
+
+    if publication_col not in source_df.columns:
+        return {}
+
+    allowed_pubnums, _ = _extract_publication_numbers(source_df[publication_col])
+    allowed_set = set(allowed_pubnums)
+    if not allowed_set:
+        return {}
+
+    tmp_path = None
+    try:
+        suffix = ".xlsm" if name_lower.endswith(".xlsm") else ".xlsx"
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+            tmp.write(uploaded_file.getvalue())
+            tmp_path = tmp.name
+
+        rows = _pub_link_mod.extract_pub_links(tmp_path, sheet_name=None, header_row=1)
+        out: dict[str, str] = {}
+        for rec in rows:
+            link = str(rec.get("公報番号リンク", "")).strip()
+            if not link:
+                continue
+            pubs, _ = _extract_publication_numbers(pd.Series([rec.get("公報番号", "")]))
+            for p in pubs:
+                if p in allowed_set and p not in out:
+                    out[p] = link
+        return out
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+
 # ================================================================
 # ページ設定
 # ================================================================
@@ -580,8 +631,17 @@ if uploaded is not None:
             st.success(
                 f"列「{target_col}」から {len(pub_numbers)} 件の公報番号を読み込みました"
             )
+            try:
+                input_pub_link_map = _extract_pub_links_from_uploaded_excel(uploaded, source_df, target_col)
+            except Exception as e:
+                input_pub_link_map = {}
+                st.warning(f"公報番号リンクの抽出に失敗しました（処理は継続）: {e}")
+
             st.session_state["source_df"] = source_df.copy()
             st.session_state["target_col"] = target_col
+            st.session_state["input_pub_link_map"] = input_pub_link_map
+            if input_pub_link_map:
+                st.info(f"公報番号リンクを {len(input_pub_link_map)} 件抽出しました")
             with st.expander("読み込んだ公報番号（先頭20件）"):
                 st.write(pub_numbers[:20])
             if invalid_samples:
@@ -850,6 +910,9 @@ if run_btn and pub_numbers and api_key_input:
 if "result_rows" in st.session_state:
     rows = st.session_state["result_rows"]
     selected_fields = st.session_state.get("selected_fields", OUTPUT_FIELDS)
+    input_pub_link_map = st.session_state.get("input_pub_link_map", {})
+    if not isinstance(input_pub_link_map, dict):
+        input_pub_link_map = {}
 
     st.header("4. 結果")
 
@@ -879,6 +942,11 @@ if "result_rows" in st.session_state:
         'font_name': 'Meiryo UI', 'font_size': 10,
         'border': 1, 'valign': 'top', 'text_wrap': True,
     })
+    fmt_pub_link = workbook.add_format({
+        'font_name': 'Meiryo UI', 'font_size': 10,
+        'border': 1, 'valign': 'top', 'text_wrap': True,
+        'font_color': '#0563C1', 'underline': True,
+    })
     fmt_pdf_fallback = workbook.add_format({
         'font_name': 'Meiryo UI', 'font_size': 10,
         'border': 1, 'valign': 'vcenter', 'align': 'center',
@@ -900,6 +968,7 @@ if "result_rows" in st.session_state:
     }
     cols = list(df_out.columns)
     pdf_col_idx = cols.index("PDFリンク") if "PDFリンク" in cols else None
+    pub_col_idx = cols.index("公報番号") if "公報番号" in cols else None
     for ci, cname in enumerate(cols):
         worksheet.set_column(ci, ci, _col_widths.get(str(cname), 10))
 
@@ -925,6 +994,15 @@ if "result_rows" in st.session_state:
             except (TypeError, ValueError):
                 is_na = False
             val = "" if is_na else str(raw)
+
+            if pub_col_idx is not None and ci == pub_col_idx:
+                pub_key = val.strip().upper()
+                pub_url = str(input_pub_link_map.get(pub_key, "")).strip()
+                if pub_url.lower().startswith(("http://", "https://")):
+                    worksheet.write_url(ri, ci, pub_url, fmt_pub_link, val)
+                else:
+                    worksheet.write(ri, ci, val, fmt_body)
+                continue
 
             if pdf_col_idx is not None and ci == pdf_col_idx:
                 url = val.strip()
