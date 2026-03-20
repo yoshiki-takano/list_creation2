@@ -932,7 +932,7 @@ if "result_rows" in st.session_state:
     # ---- Excel ダウンロード ----
     xlsx_buf = io.BytesIO()
     workbook = xlsxwriter.Workbook(xlsx_buf, {'in_memory': True})
-    worksheet = workbook.add_worksheet("結果")
+    worksheet = workbook.add_worksheet("List")
 
     fmt_header = workbook.add_format({
         'font_name': 'Meiryo UI', 'font_size': 10, 'bold': True,
