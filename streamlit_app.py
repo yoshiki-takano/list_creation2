@@ -903,6 +903,9 @@ if "result_rows" in st.session_state:
     for ci, cname in enumerate(cols):
         worksheet.set_column(ci, ci, _col_widths.get(str(cname), 10))
 
+    # 先頭行を固定（Freeze top row）
+    worksheet.freeze_panes(1, 0)
+
     # ヘッダー行
     worksheet.set_row(0, 18)
     for ci, cname in enumerate(cols):
