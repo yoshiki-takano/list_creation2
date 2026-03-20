@@ -284,6 +284,92 @@ def fetch_titles_by_guid(guids: list[str], api_key: str) -> dict[str, str]:
     return out
 
 
+def _extract_dwpi_assignee_codes(value) -> list[str]:
+    """DWPI_ASSIGNEES から CODE を順序保持で抽出する。"""
+    codes: list[str] = []
+
+    def _walk(node) -> None:
+        if node is None:
+            return
+        if isinstance(node, dict):
+            if "CODE" in node:
+                c = str(node.get("CODE", "")).strip()
+                if c:
+                    codes.append(c)
+            for v in node.values():
+                _walk(v)
+            return
+        if isinstance(node, (list, tuple, set)):
+            for x in node:
+                _walk(x)
+            return
+
+    _walk(value)
+    return list(OrderedDict.fromkeys(codes))
+
+
+def fetch_assignee_codes_by_guid(guids: list[str], api_key: str) -> dict[str, list[str]]:
+    """Document API から GUID ごとに DWPI_ASSIGNEES.CODE を取得する。"""
+    guids = list(OrderedDict.fromkeys(
+        str(g).strip()
+        for g in guids
+        if str(g).strip()
+    ))
+    if not guids:
+        return {}
+
+    doc_api_url = getattr(_mod, "DOC_API_URL", "https://api.clarivate.com/patents/document/json/")
+    doc_batch_size = int(getattr(_mod, "DOC_BATCH_SIZE", 40))
+    timeout = getattr(_mod, "TIMEOUT", (10, 60))
+    hdr = {
+        "X-ApiKey": api_key,
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+
+    out: dict[str, list[str]] = {}
+    with requests.Session() as s:
+        total = len(guids)
+        for i in range(0, total, doc_batch_size):
+            chunk = guids[i:i + doc_batch_size]
+            payload = {
+                "GUIDS": chunk,
+                "FIELDS": ["GUID", "DWPI_ASSIGNEES"],
+            }
+            attempts, delay = 3, 1.0
+            for a in range(1, attempts + 1):
+                try:
+                    r = s.post(doc_api_url, headers=hdr, json=payload, timeout=timeout)
+                    r.raise_for_status()
+                    j = r.json()
+                    res = j.get("results", {}) or {}
+                    if not isinstance(res, dict):
+                        res = {}
+                    for guid_key, rec in res.items():
+                        if not isinstance(rec, dict):
+                            rec = {}
+                        out[str(guid_key)] = _extract_dwpi_assignee_codes(rec.get("DWPI_ASSIGNEES"))
+                    break
+                except requests.HTTPError as e:
+                    status = getattr(e.response, "status_code", None)
+                    retriable = status in (408, 429, 500, 502, 503, 504)
+                    if (not retriable) or (a == attempts):
+                        raise
+                    if status == 429:
+                        ra = (getattr(e.response, "headers", None) or {}).get("Retry-After")
+                        wait = float(ra) if ra and str(ra).replace(".", "", 1).isdigit() else delay
+                        time.sleep(wait)
+                    else:
+                        time.sleep(delay)
+                    delay *= 2
+                except requests.RequestException:
+                    if a == attempts:
+                        raise
+                    time.sleep(delay)
+                    delay *= 2
+    return out
+
+
 def _build_input_record_map(df: pd.DataFrame, publication_col: str) -> dict[str, dict]:
     """入力行を公報番号単位にマップする（同一公報番号は先勝ち）。"""
     record_map: dict[str, dict] = {}
@@ -687,6 +773,19 @@ def run_pipeline(pub_numbers: list[str], api_key: str, include_dwpi_abstract: bo
             d["_TITLE"] = titles_map.get(g, "")
     else:
         progress.progress(77, text="Phase 2.9 スキップ")
+
+    # Phase 2.95 Assignee codes (DWPI_ASSIGNEES.CODE)
+    if guids:
+        progress.progress(78, text="Phase 2.95: 出願人コード取得中...")
+        assignee_code_map = fetch_assignee_codes_by_guid(guids, api_key)
+        for d in merged_docs:
+            g = str(d.get("GUID", "")).strip()
+            if not g:
+                continue
+            # 出願人コードは Document API(DWPI_ASSIGNEES.CODE) を採用
+            d["_ASSIGNEE_CODE_CANDIDATES"] = assignee_code_map.get(g, [])
+    else:
+        progress.progress(78, text="Phase 2.95 スキップ")
 
     # Phase 3 Application Number map
     progress.progress(80, text="Phase 3: 出願番号マップ構築中...")

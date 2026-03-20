@@ -1804,6 +1804,87 @@ def fetch_titles_by_guid(guids: list[str], api_key: str) -> dict[str, str]:
     return out
 
 
+def _extract_dwpi_assignee_codes(value) -> list[str]:
+    """DWPI_ASSIGNEES から CODE を順序保持で抽出する。"""
+    codes: list[str] = []
+
+    def _walk(node) -> None:
+        if node is None:
+            return
+        if isinstance(node, dict):
+            if "CODE" in node:
+                c = str(node.get("CODE", "")).strip()
+                if c:
+                    codes.append(c)
+            for v in node.values():
+                _walk(v)
+            return
+        if isinstance(node, (list, tuple, set)):
+            for x in node:
+                _walk(x)
+            return
+
+    _walk(value)
+    return list(OrderedDict.fromkeys(codes))
+
+
+def fetch_assignee_codes_by_guid(guids: list[str], api_key: str) -> dict[str, list[str]]:
+    """Document API から GUID ごとに DWPI_ASSIGNEES.CODE を取得する。"""
+    guids = [str(g).strip() for g in guids if str(g).strip()]
+    if not guids:
+        return {}
+    hdr = _headers(api_key) | {"Accept": "application/json"}
+    out: dict[str, list[str]] = {}
+    with requests.Session() as s:
+        total = len(guids)
+        for i in range(0, total, DOC_BATCH_SIZE):
+            chunk = guids[i:i + DOC_BATCH_SIZE]
+            bidx = i // DOC_BATCH_SIZE + 1
+            bt = (total + DOC_BATCH_SIZE - 1) // DOC_BATCH_SIZE
+            payload = {
+                "GUIDS": chunk,
+                "FIELDS": ["GUID", "DWPI_ASSIGNEES"],
+            }
+            attempts, delay = 3, 1.0
+            for a in range(1, attempts + 1):
+                try:
+                    printp(f"POST DOC assignee-codes batch {bidx}/{bt} try {a}/{attempts} (size={len(chunk)})")
+                    r = s.post(DOC_API_URL, headers=hdr, json=payload, timeout=TIMEOUT)
+                    r.raise_for_status()
+                    j = r.json()
+                    res = j.get("results", {}) or {}
+                    if not isinstance(res, dict):
+                        printp(f"[WARN] DOC assignee-codes: unexpected results type={type(res)}, treating as empty")
+                        res = {}
+                    for guid_key, rec in res.items():
+                        if not isinstance(rec, dict):
+                            rec = {}
+                        out[str(guid_key)] = _extract_dwpi_assignee_codes(rec.get("DWPI_ASSIGNEES"))
+                    printp(f"OK  DOC assignee-codes batch {bidx}/{bt}: got {len(res)} records (cum={len(out)})")
+                    break
+                except requests.HTTPError as e:
+                    status = getattr(e.response, "status_code", None)
+                    retriable = status in (408, 429, 500, 502, 503, 504)
+                    printp(f"NG  DOC assignee-codes batch {bidx}/{bt} HTTP {status or ''}: {e}")
+                    if not retriable or a == attempts:
+                        raise
+                    if status == 429:
+                        ra = (getattr(e.response, "headers", None) or {}).get("Retry-After")
+                        wait = float(ra) if ra and str(ra).replace(".", "", 1).isdigit() else delay
+                        time.sleep(wait)
+                        delay *= 2
+                    else:
+                        time.sleep(delay)
+                        delay *= 2
+                except requests.RequestException as e:
+                    printp(f"NG  DOC assignee-codes batch {bidx}/{bt} req error: {e}")
+                    if a == attempts:
+                        raise
+                    time.sleep(delay)
+                    delay *= 2
+    return out
+
+
 # ========== HTTP / API 呼び出し ==========
 def _headers(api_key: str) -> dict:
     return {
@@ -2572,6 +2653,18 @@ def main():
             if not g:
                 continue
             d["_TITLE"] = titles_map.get(g, "")
+
+    # 2.95) GUID をキーに DWPI_ASSIGNEES.CODE を取得（出願人コードを上書き）
+    if guids:
+        printp(f"Phase 2.95: fetch DWPI_ASSIGNEES.CODE for {len(guids)} GUIDs")
+        assignee_code_map = fetch_assignee_codes_by_guid(guids, api_key)
+        printp(f"Phase 2.95: assignee_code_map size={len(assignee_code_map)}")
+        for d in merged_docs:
+            g = str(d.get("GUID", "")).strip()
+            if not g:
+                continue
+            # 出願人コードは Document API（DWPI_ASSIGNEES.CODE）を最終採用
+            d["_ASSIGNEE_CODE_CANDIDATES"] = assignee_code_map.get(g, [])
 
 
     # 3) APPLICATION_NUMBER をキーに再検索（PUBLICATION_NUMBER, PATENT_TYPE だけ）
