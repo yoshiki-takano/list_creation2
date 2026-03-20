@@ -431,6 +431,29 @@ def _apply_input_overrides(
     return rows
 
 
+def _reorder_rows_by_input_pubnums(rows: list[dict], input_pub_numbers: list[str]) -> list[dict]:
+    """入力ファイルでの公報番号順に rows を安定ソートする。"""
+    if not rows or not input_pub_numbers:
+        return rows
+
+    order_index: dict[str, int] = {}
+    for idx, pn in enumerate(input_pub_numbers):
+        key = str(pn).strip().upper()
+        if key and key not in order_index:
+            order_index[key] = idx
+
+    unknown_base = len(order_index)
+    indexed_rows = list(enumerate(rows))
+
+    indexed_rows.sort(
+        key=lambda pair: (
+            order_index.get(str(pair[1].get("公報番号", "")).strip().upper(), unknown_base),
+            pair[0],
+        )
+    )
+    return [r for _, r in indexed_rows]
+
+
 def _fetch_publication_docs_tolerant(values: list[str], fields: list[str], api_key: str) -> tuple[list[dict], list[str]]:
     """PUBLICATION_NUMBER検索で400が混ざっても、問題値を隔離して処理継続する。"""
     docs: list[dict] = []
@@ -870,6 +893,7 @@ def run_pipeline(pub_numbers: list[str], api_key: str, include_dwpi_abstract: bo
 
     # Phase 4 Build output rows
     rows = build_output_rows(merged_docs, app_map, fam_map)
+    rows = _reorder_rows_by_input_pubnums(rows, pub_numbers)
     progress.progress(100, text=f"完了: {len(rows)} 行を生成しました")
     return rows
 
