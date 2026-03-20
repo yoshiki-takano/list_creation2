@@ -1877,14 +1877,16 @@ def fetch_by_in(field: str, values: list[str], fields: list[str], api_key: str) 
     out: list[dict] = []
 
     with requests.Session() as s:
+        page_limit = 1000
+
         # 共通：進捗ログ＋軽量リトライ
-        def _post_with_retry(payload_builder, mode_label: str, _field: str, _chunk, _fields):
+        def _post_with_retry(payload_builder, mode_label: str, _field: str, _chunk, _fields, _limit: int, _offset: int):
             attempts, delay = 3, 1.0
             for a in range(1, attempts + 1):
                 try:
                     size = len(_chunk) if isinstance(_chunk, (list, tuple)) else 1
                     printp(f"POST {_field} {mode_label}: size={size} try {a}/{attempts}")
-                    j = _post(s, payload_builder(_field, _chunk, _fields), api_key)
+                    j = _post(s, payload_builder(_field, _chunk, _fields, _limit, _offset), api_key)
                     docs = j.get("result", [])
                     printp(f"OK  {_field} {mode_label}: got {len(docs)} docs (cum={len(out)+len(docs)})")
                     return docs
@@ -1907,13 +1909,36 @@ def fetch_by_in(field: str, values: list[str], fields: list[str], api_key: str) 
                         raise
                     time.sleep(delay); delay *= 2
 
+        def _fetch_with_paging(payload_builder, mode_label: str, _field: str, _chunk, _fields):
+            got: list[dict] = []
+            offset = 0
+            page = 1
+            while True:
+                docs = _post_with_retry(
+                    payload_builder,
+                    f"{mode_label} page {page}",
+                    _field,
+                    _chunk,
+                    _fields,
+                    page_limit,
+                    offset,
+                )
+                if not isinstance(docs, list):
+                    break
+                got.extend(docs)
+                if len(docs) < page_limit:
+                    break
+                offset += page_limit
+                page += 1
+            return got
+
         # ★★ DWPI専用パス：単一・数字のみ → EQ。その他（1件英字含む／2件以上）→ 文字列IN ★★
         if field == "DWPI_ACCESSION_NUMBER":
             if len(values) == 1 and values[0].isdigit():
                 v = values[0]
                 try:
-                    docs = _post_with_retry(
-                        lambda f, one, fs: _sql_eq_payload(f, one, fs),
+                    docs = _fetch_with_paging(
+                        lambda f, one, fs, l, o: _sql_eq_payload(f, one, fs, l, o),
                         f"EQ(numeric:{v})", field, v, fields
                     )
                     out.extend(docs)
@@ -1927,8 +1952,8 @@ def fetch_by_in(field: str, values: list[str], fields: list[str], api_key: str) 
                 chunk = values[i : i + BATCH_SIZE]
                 bidx = i // BATCH_SIZE + 1
                 bt   = (total + BATCH_SIZE - 1) // BATCH_SIZE
-                docs = _post_with_retry(
-                    lambda f, ch, fs: _sql_in_payload_str(f, ch, fs),
+                docs = _fetch_with_paging(
+                    lambda f, ch, fs, l, o: _sql_in_payload_str(f, ch, fs, l, o),
                     f"IN(string) batch {bidx}/{bt}", field, chunk, fields
                 )
                 out.extend(docs)
@@ -1941,8 +1966,8 @@ def fetch_by_in(field: str, values: list[str], fields: list[str], api_key: str) 
                 chunk = values[i : i + BATCH_SIZE]
                 bidx = i // BATCH_SIZE + 1
                 bt   = (total + BATCH_SIZE - 1) // BATCH_SIZE
-                docs = _post_with_retry(
-                    lambda f, ch, fs: _sql_in_payload_str(f, ch, fs),
+                docs = _fetch_with_paging(
+                    lambda f, ch, fs, l, o: _sql_in_payload_str(f, ch, fs, l, o),
                     f"IN(string) batch {bidx}/{bt}", field, chunk, fields
                 )
                 out.extend(docs)
@@ -1956,8 +1981,8 @@ def fetch_by_in(field: str, values: list[str], fields: list[str], api_key: str) 
             bidx = i // BATCH_SIZE + 1
             bt   = (total + BATCH_SIZE - 1) // BATCH_SIZE
             try:
-                docs = _post_with_retry(
-                    lambda f, ch, fs: _sql_in_payload(f, ch, fs),
+                docs = _fetch_with_paging(
+                    lambda f, ch, fs, l, o: _sql_in_payload(f, ch, fs, l, o),
                     f"IN(array) batch {bidx}/{bt}", field, chunk, fields
                 )
             except requests.HTTPError as e:
@@ -1965,8 +1990,8 @@ def fetch_by_in(field: str, values: list[str], fields: list[str], api_key: str) 
                 if status in (408, 429, 500, 502, 503, 504):
                     raise  # 形式エラーではなく再試行/上位委譲が必要なエラー
                 printp(f"INFO {field} batch {bidx}: array failed → fallback to string")
-                docs = _post_with_retry(
-                    lambda f, ch, fs: _sql_in_payload_str(f, ch, fs),
+                docs = _fetch_with_paging(
+                    lambda f, ch, fs, l, o: _sql_in_payload_str(f, ch, fs, l, o),
                     f"IN(string) batch {bidx}/{bt}", field, chunk, fields
                 )
             out.extend(docs)
