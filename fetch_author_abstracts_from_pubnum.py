@@ -321,7 +321,10 @@ def _strip_xmlish_text(s: str) -> str:
 
 
 def _extract_author_abstract_text(author_abstracts: Any) -> str:
-    """AUTHOR_ABSTRACTS から表示用テキストを抽出する。"""
+    """
+    AUTHOR_ABSTRACTS から表示用テキストを抽出する。
+    優先順: mat.en > docdb.en > orig.en > native.en
+    """
     if not isinstance(author_abstracts, dict):
         vals = [_strip_xmlish_text(x) for x in _collect_strings(author_abstracts)]
         vals = [v for v in vals if v]
@@ -329,13 +332,14 @@ def _extract_author_abstract_text(author_abstracts: Any) -> str:
 
     preferred: list[str] = []
 
-    docdb = author_abstracts.get("docdb")
-    if isinstance(docdb, dict):
-        preferred.extend(_collect_strings(docdb.get("en")))
-
-    orig = author_abstracts.get("orig")
-    if isinstance(orig, dict):
-        preferred.extend(_collect_strings(orig.get("en")))
+    # 優先順: mat > docdb > orig > native
+    for key in ("mat", "docdb", "orig", "native"):
+        node = author_abstracts.get(key)
+        if isinstance(node, dict):
+            en_text = node.get("en")
+            if en_text:
+                preferred.extend(_collect_strings(en_text))
+                break  # 最初に見つかったものを使用
 
     if not preferred:
         preferred = _collect_strings(author_abstracts)
@@ -343,6 +347,33 @@ def _extract_author_abstract_text(author_abstracts: Any) -> str:
     cleaned = [_strip_xmlish_text(x) for x in preferred]
     cleaned = [c for c in cleaned if c]
     return " | ".join(list(OrderedDict.fromkeys(cleaned)))
+
+
+def _get_country_code(pub_number: str) -> str:
+    """公報番号から国コード（最初の2文字）を抽出する。"""
+    return str(pub_number or "")[:2].upper() if pub_number else ""
+
+
+def _get_priority_for_fallback(pub_number: str, target_country: str) -> tuple[int, int, str]:
+    """
+    フォールバック検索時の優先度を計算する。
+    優先順: (同じ国か, 国コード優先度, 公報番号)
+    
+    返り値: (同じ国か (0=はい, 1=いいえ), 国コード優先度, 公報番号)
+    """
+    country = _get_country_code(pub_number)
+    
+    same_country = 0 if country == target_country else 1
+    
+    # 国コード優先度: 同じ国 > WO > EP > その他
+    country_priority = {
+        target_country: 0,  # 同じ国
+        "WO": 1,
+        "EP": 2,
+    }
+    country_prio = country_priority.get(country, 99)
+    
+    return (same_country, country_prio, pub_number)
 
 
 def main() -> int:
@@ -438,13 +469,44 @@ def main() -> int:
     csv_rows: list[dict[str, str]] = []
     for pub in pub_numbers:
         abstract_text = ""
+        current_acc = None
+        pub_country = _get_country_code(pub)
+        
         for b in pub_to_base.get(pub, []):
             g = str(b.get("GUID", "")).strip()
+            current_acc = str(b.get("DWPI_ACCESSION_NUMBER", "")).strip()
             rec = guid_to_doc_abstracts.get(g, {}) or {}
             aa = rec.get("AUTHOR_ABSTRACTS")
             abstract_text = _extract_author_abstract_text(aa)
             if abstract_text:
                 break
+
+        # abstract_text が空で、同じ accession を別のrow で探す（優先度順）
+        if not abstract_text and current_acc:
+            candidates = []
+            for row_candidate in rows:
+                if row_candidate.get("DWPI_ACCESSION_NUMBER") == current_acc:
+                    if row_candidate.get("PUBLICATION_NUMBER") != pub:
+                        candidates.append(row_candidate)
+            
+            if candidates:
+                # 優先度でソート: (同じ国か, 国コード優先度, 公報番号)
+                candidates.sort(
+                    key=lambda rc: _get_priority_for_fallback(
+                        rc.get("PUBLICATION_NUMBER", ""),
+                        pub_country
+                    )
+                )
+                
+                for row_candidate in candidates:
+                    g_candidate = row_candidate.get("GUID", "")
+                    if g_candidate:
+                        rec_candidate = guid_to_doc_abstracts.get(g_candidate, {}) or {}
+                        aa_candidate = rec_candidate.get("AUTHOR_ABSTRACTS")
+                        abstract_text = _extract_author_abstract_text(aa_candidate)
+                        if abstract_text:
+                            break
+
         csv_rows.append(
             {
                 "PUBLICATION_NUMBER": pub,
