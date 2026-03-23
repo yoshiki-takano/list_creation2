@@ -2566,10 +2566,10 @@ def main():
         "US20250162236A1",
     ]
 
-    # Phase 1（軽量フィールドのみ取得）
+    # 1) 軽量フィールドのみ取得
     printp("Phase 1: PUBLICATION_NUMBER search (LIGHT) start")
     docs = fetch_by_in("PUBLICATION_NUMBER", initial_pub_numbers, FIELDS_REQ_LIGHT, api_key)
-    printp(f"Phase 1 done (LIGHT): docs={len(docs)}")
+    printp(f"Phase 1 done: docs={len(docs)}")
 
 
     # 2) 同一公開レコードの集約（CPC/FI の結合等）
@@ -2578,25 +2578,25 @@ def main():
     printp(f"Phase 2 done: merged={len(merged_docs)}")
     
     
-    # 2.5) HEAVY フィールドを対象 pub に限定して後追い取得 → マージ
+    # 3) HEAVY フィールドを対象 pub に限定して後追い取得 → マージ
     pubs = [str(d.get("PUBLICATION_NUMBER","")).strip() for d in merged_docs if str(d.get("PUBLICATION_NUMBER","")).strip()]
     pubs = list(OrderedDict.fromkeys(pubs))
     if pubs:
-        printp(f"Phase 2.5: fetch HEAVY fields for {len(pubs)} pubs")
+        printp(f"Phase 3: fetch HEAVY fields for {len(pubs)} pubs")
         heavy_docs = fetch_by_in("PUBLICATION_NUMBER", pubs, FIELDS_REQ_HEAVY, api_key)
-        printp(f"Phase 2.5: heavy_docs={len(heavy_docs)}")
+        printp(f"Phase 3 done: heavy_docs={len(heavy_docs)}")
         merge_heavy_fields(merged_docs, heavy_docs)
         if heavy_docs:
             sample_keys = sorted(list(heavy_docs[0].keys()))
-            printp(f"Phase 2.5: sample heavy keys[0]={sample_keys}")
+            printp(f"Phase 3: sample heavy keys[0]={sample_keys}")
 
-    # 2.6) GUID をキーにクレーム（CLAIMS / INDEPENDENT_CLAIMS / FIRST_CLAIM）を取得
+    # 4) GUID をキーにクレーム（CLAIMS / INDEPENDENT_CLAIMS / FIRST_CLAIM）を取得
     guids = [str(d.get("GUID","")).strip() for d in merged_docs if str(d.get("GUID","")).strip()]
     guids = list(OrderedDict.fromkeys(guids))
     if guids:
-        printp(f"Phase 2.6: fetch CLAIMS for {len(guids)} GUIDs")
+        printp(f"Phase 4: fetch CLAIMS for {len(guids)} GUIDs")
         claims_map = fetch_claims_by_guid(guids, api_key)
-        printp(f"Phase 2.6: claims_map size={len(claims_map)}")
+        printp(f"Phase 4 done: claims_map size={len(claims_map)}")
         for d in merged_docs:
             g = str(d.get("GUID","")).strip()
             if not g:
@@ -2617,11 +2617,11 @@ def main():
                 d["_FIRST_CLAIM"] = normalize_claim_text(rec.get("FIRST_CLAIM",""))               
 
 
-    # 2.7) GUID をキーに DWPI_ABSTRACT（NOVELTY/ADVANTAGE/USE）を取得
+    # 5) GUID をキーに DWPI_ABSTRACT（NOVELTY/ADVANTAGE/USE）を取得
     if guids:
-        printp(f"Phase 2.7: fetch DWPI_ABSTRACT for {len(guids)} GUIDs")
+        printp(f"Phase 5: fetch DWPI_ABSTRACT for {len(guids)} GUIDs")
         abstract_map = fetch_abstracts_by_guid(guids, api_key)
-        printp(f"Phase 2.7: abstract_map size={len(abstract_map)}")
+        printp(f"Phase 5 done: abstract_map size={len(abstract_map)}")
         for d in merged_docs:
             g = str(d.get("GUID","")).strip()
             if not g:
@@ -2632,33 +2632,33 @@ def main():
                 d["_ABST_ADVANTAGE"] = rec.get("ADVANTAGE","")
                 d["_ABST_USE"]       = rec.get("USE","")
 
-    # 2.8) GUID をキーに PRIORITIES（NUMBER/DATE）を取得
+    # 6) GUID をキーに PRIORITIES（NUMBER/DATE）を取得
     if guids:
-        printp(f"Phase 2.8: fetch PRIORITIES for {len(guids)} GUIDs")
+        printp(f"Phase 6: fetch PRIORITIES for {len(guids)} GUIDs")
         priorities_map = fetch_priorities_by_guid(guids, api_key)
-        printp(f"Phase 2.8: priorities_map size={len(priorities_map)}")
+        printp(f"Phase 6 done: priorities_map size={len(priorities_map)}")
         for d in merged_docs:
             g = str(d.get("GUID", "")).strip()
             if not g:
                 continue
             d["_PRIORITIES"] = priorities_map.get(g, "")
 
-    # 2.9) GUID をキーに TITLES.TEXT を取得
+    # 7) GUID をキーに TITLES.TEXT を取得
     if guids:
-        printp(f"Phase 2.9: fetch TITLES for {len(guids)} GUIDs")
+        printp(f"Phase 7: fetch TITLES for {len(guids)} GUIDs")
         titles_map = fetch_titles_by_guid(guids, api_key)
-        printp(f"Phase 2.9: titles_map size={len(titles_map)}")
+        printp(f"Phase 7 done: titles_map size={len(titles_map)}")
         for d in merged_docs:
             g = str(d.get("GUID", "")).strip()
             if not g:
                 continue
             d["_TITLE"] = titles_map.get(g, "")
 
-    # 2.95) GUID をキーに DWPI_ASSIGNEES.CODE を取得（出願人コードを上書き）
+    # 8) GUID をキーに DWPI_ASSIGNEES.CODE を取得（出願人コードを上書き）
     if guids:
-        printp(f"Phase 2.95: fetch DWPI_ASSIGNEES.CODE for {len(guids)} GUIDs")
+        printp(f"Phase 8: fetch DWPI_ASSIGNEES.CODE for {len(guids)} GUIDs")
         assignee_code_map = fetch_assignee_codes_by_guid(guids, api_key)
-        printp(f"Phase 2.95: assignee_code_map size={len(assignee_code_map)}")
+        printp(f"Phase 8 done: assignee_code_map size={len(assignee_code_map)}")
         for d in merged_docs:
             g = str(d.get("GUID", "")).strip()
             if not g:
@@ -2667,30 +2667,30 @@ def main():
             d["_ASSIGNEE_CODE_CANDIDATES"] = assignee_code_map.get(g, [])
 
 
-    # 3) APPLICATION_NUMBER をキーに再検索（PUBLICATION_NUMBER, PATENT_TYPE だけ）
-    printp("Phase 3: APPLICATION_NUMBER map start")
+    # 9) APPLICATION_NUMBER をキーに再検索（PUBLICATION_NUMBER, PATENT_TYPE だけ）
+    printp("Phase 9: APPLICATION_NUMBER map start")
     app_numbers = list(OrderedDict.fromkeys(
         [str(d.get("APPLICATION_NUMBER","")).strip() for d in merged_docs if str(d.get("APPLICATION_NUMBER","")).strip()]
     ))
     # print(f"[INFO] Posting second query for {len(app_numbers)} APPLICATION_NUMBERs ...")
     app_map = build_appnum_to_pub_map(app_numbers, api_key)
-    printp("Phase 3 done")
+    printp("Phase 9 done")
 
-    # 3.5) ★ DWPI_ACCESSION_NUMBER をキーにファミリーメンバー（DWPI_PUBLICATION_NUMBER）を取得
-    printp("Phase 3.5: DWPI family start")
+    # 10) ★ DWPI_ACCESSION_NUMBER をキーにファミリーメンバー（DWPI_PUBLICATION_NUMBER）を取得
+    printp("Phase 10: DWPI family start")
     acc_list = list(OrderedDict.fromkeys(
         [str(d.get("DWPI_ACCESSION_NUMBER","")).strip() for d in merged_docs if str(d.get("DWPI_ACCESSION_NUMBER","")).strip()]
     ))
     # print(f"[INFO] Posting DWPI family query for {len(acc_list)} DWPI_ACCESSION_NUMBERs ...")
     printp(f"Posting DWPI family query for {len(acc_list)} DWPI_ACCESSION_NUMBERs ...")
     fam_map = build_acc_to_dwpi_family_map(acc_list, api_key)
-    printp("Phase 3.5 done")
+    printp("Phase 10 done")
 
-    # 4) 出力行を構築（「国コード」「特許分類」付き）
-    printp("Phase 4: build output rows start")
+    # 11) 出力行を構築（「国コード」「特許分類」付き）
+    printp("Phase 11: build output rows start")
     rows = build_output_rows(merged_docs, app_map, fam_map)    
     # rows_iter = iter_output_rows(merged_docs, app_map, fam_map)  # ストリーミング版に切替する場合
-    printp("Phase 4 yielding rows")
+    printp("Phase 11 done: yielding rows")
     # return rows_iter
     return rows
 
