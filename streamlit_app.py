@@ -454,6 +454,45 @@ def _reorder_rows_by_input_pubnums(rows: list[dict], input_pub_numbers: list[str
     return [r for _, r in indexed_rows]
 
 
+def _dedupe_rows_by_pubnum(rows: list[dict]) -> list[dict]:
+    """公報番号が重複する行を1行にまとめる（空欄は後続行で補完）。"""
+    merged: OrderedDict[str, dict] = OrderedDict()
+    for row in rows:
+        key = str(row.get("公報番号", "")).strip().upper()
+        if not key:
+            continue
+        if key not in merged:
+            merged[key] = dict(row)
+            continue
+        base = merged[key]
+        for col, val in row.items():
+            if col not in base or str(base.get(col, "")).strip() == "":
+                if val is not None and str(val).strip() != "":
+                    base[col] = val
+    return list(merged.values())
+
+
+def _append_missing_input_pub_rows(rows: list[dict], input_pub_numbers: list[str]) -> list[dict]:
+    """APIで未返却だった入力公報番号を空行として補完する。"""
+    out = list(rows)
+    existing = {
+        str(r.get("公報番号", "")).strip().upper()
+        for r in out
+        if str(r.get("公報番号", "")).strip()
+    }
+    for pn in input_pub_numbers:
+        key = str(pn).strip().upper()
+        if not key or key in existing:
+            continue
+        out.append({
+            "国コード": key[:2] if len(key) >= 2 else "",
+            "公報番号": key,
+            "ステータス": "",
+        })
+        existing.add(key)
+    return out
+
+
 def _fetch_publication_docs_tolerant(values: list[str], fields: list[str], api_key: str) -> tuple[list[dict], list[str]]:
     """PUBLICATION_NUMBER検索で400が混ざっても、問題値を隔離して処理継続する。"""
     docs: list[dict] = []
@@ -973,6 +1012,8 @@ def run_pipeline(pub_numbers: list[str], api_key: str, include_dwpi_abstract: bo
 
     # Phase 11 Build output rows
     rows = build_output_rows(merged_docs, app_map, fam_map)
+    rows = _dedupe_rows_by_pubnum(rows)
+    rows = _append_missing_input_pub_rows(rows, pub_numbers)
     rows = _reorder_rows_by_input_pubnums(rows, pub_numbers)
     progress.progress(100, text=f"完了: {len(rows)} 行を生成しました")
     return rows

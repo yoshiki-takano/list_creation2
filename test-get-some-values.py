@@ -2123,14 +2123,33 @@ def fetch_by_in_tolerant(field: str, values: list[str], fields: list[str], api_k
 # ========== 同一レコードの集約 ==========
 def _record_key(doc: dict) -> tuple:
     """同一公開レコードを識別するためのキー。必要に応じて調整可。"""
+    guid = str(doc.get("GUID", "") or "").strip()
+    if guid:
+        # GUID がある場合は最優先で同一性を判定する。
+        return ("GUID", guid)
+    pub = str(doc.get("PUBLICATION_NUMBER", "") or "").strip().upper()
+    app = str(doc.get("APPLICATION_NUMBER", "") or "").strip().upper()
+    if pub:
+        return ("PUB", pub, app)
     return (
-        doc.get("DWPI_ACCESSION_NUMBER", ""),
-        doc.get("PUBLICATION_NUMBER", ""),
-        doc.get("APPLICATION_NUMBER", ""),
+        str(doc.get("DWPI_ACCESSION_NUMBER", "") or "").strip(),
+        pub,
+        app,
     )
 
 def aggregate_docs(docs: list[dict]) -> list[dict]:
     buckets: dict[tuple, dict] = {}
+    scalar_fields = [
+        "DWPI_ACCESSION_NUMBER",
+        "PUBLICATION_NUMBER",
+        "APPLICATION_NUMBER",
+        "DEAD_ALIVE_STATUS",
+        "APPLICATION_DATE",
+        "PUBLICATION_DATE",
+        "DWPI_TITLE",
+        "DSI_STRENGTH_INDEX",
+        "GUID",
+    ]
     for d in docs:
         k = _record_key(d)
         if k not in buckets:
@@ -2154,6 +2173,14 @@ def aggregate_docs(docs: list[dict]) -> list[dict]:
             buckets[k]["_assignee_code_list"] = []
             buckets[k]["_inventor_list"] = []
             buckets[k]["_grant_list"] = []
+
+        # 先に入った行が空値で後続行に実値がある場合は補完する
+        for sf in scalar_fields:
+            cur = buckets[k].get(sf)
+            if cur is None or str(cur).strip() == "":
+                newv = d.get(sf)
+                if newv is not None and str(newv).strip() != "":
+                    buckets[k][sf] = newv
 
         # 以降は "あれば詰める"
         if "CPC_CURRENT" in d and d.get("CPC_CURRENT"):
