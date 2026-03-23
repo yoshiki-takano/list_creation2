@@ -55,13 +55,33 @@ from collections import OrderedDict
 
 
 # Phase 1: patents/search で取得する最小項目
-# PUBLICATION_NUMBER は未返却判定と再取得制御に使うため内部的に保持する。
+# GUID取得を主目的にしつつ、未返却判定のため PUBLICATION_NUMBER は保持する。
 PHASE1_SEARCH_FIELDS = [
+    "PUBLICATION_NUMBER",
+    "GUID",
+]
+
+# Phase 1 追補: patents/search を GUID 指定で再照会して取得する項目
+PHASE1_SEARCH_BY_GUID_FIELDS = [
     "GUID",
     "PUBLICATION_DATE",
     "APPLICATION_DATE",
     "DSI_STRENGTH_INDEX",
+]
+
+# GUID検索で埋まらない場合の補助: APPLICATION_NUMBER で search 取得
+PHASE1_SEARCH_BY_APP_FIELDS = [
+    "APPLICATION_NUMBER",
     "PUBLICATION_NUMBER",
+    "PUBLICATION_DATE",
+    "APPLICATION_DATE",
+    "DSI_STRENGTH_INDEX",
+]
+
+# 公報番号ベース補完（get_dsi.py と同系統の検索）
+PHASE1_SEARCH_BY_PUB_FIELDS = [
+    "PUBLICATION_NUMBER",
+    "DSI_STRENGTH_INDEX",
 ]
 
 # Phase 1 補完: patents/document/json で GUID から取得する項目
@@ -468,6 +488,223 @@ def fetch_phase1_doc_fields_by_guid(guids: list[str], api_key: str) -> dict[str,
                     time.sleep(delay)
                     delay *= 2
 
+    return out
+
+
+def _search_docs_with_basic_in_fallback(field_name: str, values: list[str], fields: list[str], api_key: str) -> list[dict]:
+    """BASIC IN 検索を array→string の順で試行し、必要時にページングする。"""
+    values = [str(v).strip() for v in values if str(v).strip()]
+    if not values:
+        return []
+
+    api_url = getattr(_mod, "API_URL", "https://api.clarivate.com/patents/search")
+    timeout = getattr(_mod, "TIMEOUT", 60)
+    batch_size = int(getattr(_mod, "BATCH_SIZE", 80))
+    page_limit = 1000
+    headers = {
+        "X-ApiKey": api_key,
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+
+    out: list[dict] = []
+
+    def _post_with_retry(session: requests.Session, payload: dict) -> dict:
+        attempts, delay = 3, 1.0
+        for a in range(1, attempts + 1):
+            try:
+                r = session.post(api_url, headers=headers, json=payload, timeout=timeout)
+                r.raise_for_status()
+                return r.json()
+            except requests.HTTPError as e:
+                status = getattr(e.response, "status_code", None)
+                retriable = status in (408, 429, 500, 502, 503, 504)
+                if (not retriable) or (a == attempts):
+                    raise
+                if status == 429:
+                    ra = (getattr(e.response, "headers", None) or {}).get("Retry-After")
+                    wait = float(ra) if ra and str(ra).replace(".", "", 1).isdigit() else delay
+                    time.sleep(wait)
+                else:
+                    time.sleep(delay)
+                delay *= 2
+            except requests.RequestException:
+                if a == attempts:
+                    raise
+                time.sleep(delay)
+                delay *= 2
+        return {}
+
+    def _fetch_chunk(session: requests.Session, chunk: list[str], value_as_string: bool) -> list[dict]:
+        got: list[dict] = []
+        offset = 0
+        while True:
+            payload = {
+                "QUERY": [{
+                    "ALG": "BASIC",
+                    "FIELD": field_name,
+                    "OP": "IN",
+                    "VALUE": ",".join(chunk) if value_as_string else chunk,
+                }],
+                "FIELDS": fields,
+                "LIMIT": page_limit,
+                "OFFSET": offset,
+            }
+            j = _post_with_retry(session, payload)
+            docs = j.get("result", [])
+            if not isinstance(docs, list):
+                break
+            got.extend(docs)
+            if len(docs) < page_limit:
+                break
+            offset += page_limit
+        return got
+
+    with requests.Session() as s:
+        for i in range(0, len(values), batch_size):
+            chunk = values[i:i + batch_size]
+            docs = _fetch_chunk(s, chunk, value_as_string=False)
+            if not docs:
+                docs = _fetch_chunk(s, chunk, value_as_string=True)
+            out.extend(docs)
+
+    return out
+
+
+def _search_guid_docs_with_string_fallback(guids: list[str], fields: list[str], api_key: str) -> list[dict]:
+    """GUID検索で BASIC IN(array) が0件のとき BASIC IN(string) へフォールバックする。"""
+    return _search_docs_with_basic_in_fallback("GUID", guids, fields, api_key)
+
+
+def _search_docs_with_basic_in_fallback_tolerant(
+    field_name: str,
+    values: list[str],
+    fields: list[str],
+    api_key: str,
+    split_size: int = 80,
+) -> tuple[list[dict], list[str]]:
+    """BASIC IN検索で 400 が混ざる場合、問題値を隔離して処理継続する。"""
+    cleaned = [str(v).strip() for v in values if str(v).strip()]
+    if not cleaned:
+        return [], []
+
+    docs: list[dict] = []
+    bad_values: list[str] = []
+
+    def _fetch_chunk(chunk: list[str]) -> None:
+        if not chunk:
+            return
+        try:
+            docs.extend(_search_docs_with_basic_in_fallback(field_name, chunk, fields, api_key))
+            return
+        except requests.HTTPError as e:
+            status = getattr(e.response, "status_code", None)
+            if status != 400:
+                raise
+            if len(chunk) == 1:
+                bad_values.append(chunk[0])
+                return
+            mid = len(chunk) // 2
+            _fetch_chunk(chunk[:mid])
+            _fetch_chunk(chunk[mid:])
+
+    step = max(1, int(split_size))
+    for i in range(0, len(cleaned), step):
+        _fetch_chunk(cleaned[i:i + step])
+
+    bad_values = list(OrderedDict.fromkeys(bad_values))
+    return docs, bad_values
+
+
+def fetch_phase1_search_fields_by_guid(guids: list[str], api_key: str) -> dict[str, dict]:
+    """patents/search を GUID で再照会し、Phase 1 の search専用項目を取得する。"""
+    guids = list(OrderedDict.fromkeys(
+        str(g).strip()
+        for g in guids
+        if str(g).strip()
+    ))
+    if not guids:
+        return {}
+
+    docs = _search_guid_docs_with_string_fallback(guids, PHASE1_SEARCH_BY_GUID_FIELDS, api_key)
+    out: dict[str, dict] = {}
+    for d in docs:
+        g = str(d.get("GUID", "") or "").strip()
+        if not g:
+            continue
+        out[g] = {
+            "PUBLICATION_DATE": str(d.get("PUBLICATION_DATE", "") or "").strip(),
+            "APPLICATION_DATE": str(d.get("APPLICATION_DATE", "") or "").strip(),
+            "DSI_STRENGTH_INDEX": str(d.get("DSI_STRENGTH_INDEX", "") or "").strip(),
+        }
+    return out
+
+
+def fetch_phase1_search_fields_by_application_number(app_numbers: list[str], api_key: str) -> dict[str, dict]:
+    """patents/search を APPLICATION_NUMBER で照会し、日付/DSI を取得する。"""
+    app_numbers = list(OrderedDict.fromkeys(
+        str(a).strip()
+        for a in app_numbers
+        if str(a).strip()
+    ))
+    if not app_numbers:
+        return {}
+
+    docs, bad_app = _search_docs_with_basic_in_fallback_tolerant(
+        "APPLICATION_NUMBER",
+        app_numbers,
+        PHASE1_SEARCH_BY_APP_FIELDS,
+        api_key,
+    )
+    if bad_app:
+        st.warning(
+            f"Phase 1: APPLICATION_NUMBER 検索で 400 要因の値を {len(bad_app)} 件スキップしました。"
+        )
+    out: dict[str, dict] = {}
+    for d in docs:
+        app_no = str(d.get("APPLICATION_NUMBER", "") or "").strip()
+        pub_no = str(d.get("PUBLICATION_NUMBER", "") or "").strip().upper()
+        key = pub_no or app_no
+        if not key:
+            continue
+        out[key] = {
+            "PUBLICATION_DATE": str(d.get("PUBLICATION_DATE", "") or "").strip(),
+            "APPLICATION_DATE": str(d.get("APPLICATION_DATE", "") or "").strip(),
+            "DSI_STRENGTH_INDEX": str(d.get("DSI_STRENGTH_INDEX", "") or "").strip(),
+        }
+    return out
+
+
+def fetch_phase1_search_fields_by_publication_number(pub_numbers: list[str], api_key: str) -> dict[str, dict]:
+    """patents/search を PUBLICATION_NUMBER で照会し、日付/DSI を取得する。"""
+    pub_numbers = list(OrderedDict.fromkeys(
+        str(p).strip().upper()
+        for p in pub_numbers
+        if str(p).strip()
+    ))
+    if not pub_numbers:
+        return {}
+
+    docs, bad_pub = _search_docs_with_basic_in_fallback_tolerant(
+        "PUBLICATION_NUMBER",
+        pub_numbers,
+        PHASE1_SEARCH_BY_PUB_FIELDS,
+        api_key,
+    )
+    if bad_pub:
+        st.warning(
+            f"Phase 1: PUBLICATION_NUMBER 補完検索で 400 要因の値を {len(bad_pub)} 件スキップしました。"
+        )
+    out: dict[str, dict] = {}
+    for d in docs:
+        pub_no = str(d.get("PUBLICATION_NUMBER", "") or "").strip().upper()
+        if not pub_no:
+            continue
+        out[pub_no] = {
+            "PUBLICATION_DATE": str(d.get("PUBLICATION_DATE", "") or "").strip(),
+            "APPLICATION_DATE": str(d.get("APPLICATION_DATE", "") or "").strip(),
+            "DSI_STRENGTH_INDEX": str(d.get("DSI_STRENGTH_INDEX", "") or "").strip(),
+        }
     return out
 
 
@@ -1006,16 +1243,53 @@ def run_pipeline(pub_numbers: list[str], api_key: str, include_dwpi_abstract: bo
         with st.expander("Phase 1 スキップ公報番号（先頭20件）"):
             st.write(bad_light[:20])
 
-    # patents/document/json で Phase 1 の残り項目を GUID ベースで補完
+    # まず dsi 側と同じ最優先経路で、入力公報番号から日付/DSIを直接先取りする
+    pub_search_map = fetch_phase1_search_fields_by_publication_number(pub_numbers, api_key)
+    for d in docs:
+        pub_key = str(d.get("PUBLICATION_NUMBER", "") or "").strip().upper()
+        if not pub_key:
+            continue
+        pub_rec = pub_search_map.get(pub_key) or {}
+        if pub_rec:
+            for k in ("PUBLICATION_DATE", "APPLICATION_DATE", "DSI_STRENGTH_INDEX"):
+                v = str(pub_rec.get(k, "") or "").strip()
+                if v:
+                    d[k] = v
+
+    # GUID補完は二次経路（先取りで空の項目のみ補完）
     phase1_guids = list(OrderedDict.fromkeys(
         str(d.get("GUID", "")).strip()
         for d in docs
         if str(d.get("GUID", "")).strip()
     ))
     if phase1_guids:
+        search_fields_map = fetch_phase1_search_fields_by_guid(phase1_guids, api_key)
         doc_fields_map = fetch_phase1_doc_fields_by_guid(phase1_guids, api_key)
+
+        # GUID検索で取れないケースに備え、APPLICATION_NUMBER での日付/DSI補完を準備
+        app_numbers_for_search = list(OrderedDict.fromkeys(
+            str((doc_fields_map.get(g) or {}).get("APPLICATION_NUMBER", "")).strip()
+            for g in phase1_guids
+            if str((doc_fields_map.get(g) or {}).get("APPLICATION_NUMBER", "")).strip()
+        ))
+        app_search_map = fetch_phase1_search_fields_by_application_number(app_numbers_for_search, api_key)
+
         for d in docs:
             g = str(d.get("GUID", "")).strip()
+
+            search_rec = search_fields_map.get(g)
+            if search_rec:
+                for k in (
+                    "PUBLICATION_DATE",
+                    "APPLICATION_DATE",
+                    "DSI_STRENGTH_INDEX",
+                ):
+                    if str(d.get(k, "") or "").strip():
+                        continue
+                    v = str(search_rec.get(k, "") or "").strip()
+                    if v:
+                        d[k] = v
+
             rec = doc_fields_map.get(g)
             if not rec:
                 continue
@@ -1030,6 +1304,20 @@ def run_pipeline(pub_numbers: list[str], api_key: str, include_dwpi_abstract: bo
                 v = str(rec.get(k, "") or "").strip()
                 if v:
                     d[k] = v
+
+            # ここまでで空の公開日/出願日/DSIは APPLICATION_NUMBER / PUBLICATION_NUMBER 検索で補完
+            pub_key = str(d.get("PUBLICATION_NUMBER", "") or "").strip().upper()
+            app_key = str(d.get("APPLICATION_NUMBER", "") or "").strip()
+            app_rec = app_search_map.get(pub_key) or app_search_map.get(app_key) or {}
+            if app_rec:
+                for k in ("PUBLICATION_DATE", "APPLICATION_DATE", "DSI_STRENGTH_INDEX"):
+                    if str(d.get(k, "") or "").strip():
+                        continue
+                    v = str(app_rec.get(k, "") or "").strip()
+                    if v:
+                        d[k] = v
+
+            # 公報番号の直接検索は最優先で先に適用済み
 
     progress.progress(15, text=f"Phase 1 完了: {len(docs)} 件取得")
 
