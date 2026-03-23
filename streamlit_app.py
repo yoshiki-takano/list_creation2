@@ -833,7 +833,7 @@ def run_pipeline(pub_numbers: list[str], api_key: str, include_dwpi_abstract: bo
     merged_docs = aggregate_docs(docs)
     progress.progress(20, text=f"Phase 2 完了: {len(merged_docs)} 件に集約")
 
-    # Phase 2.5 HEAVY
+    # Phase 3 HEAVY
     pubs_raw = list(OrderedDict.fromkeys(
         str(d.get("PUBLICATION_NUMBER", "")).strip()
         for d in merged_docs
@@ -842,25 +842,25 @@ def run_pipeline(pub_numbers: list[str], api_key: str, include_dwpi_abstract: bo
     pubs, heavy_invalid_samples = _extract_publication_numbers(pd.Series(pubs_raw))
     if heavy_invalid_samples:
         st.warning(
-            f"Phase 2.5: API結果由来の公報番号で形式不正を {len(heavy_invalid_samples)} 件除外しました。"
+            f"Phase 3: API結果由来の公報番号で形式不正を {len(heavy_invalid_samples)} 件除外しました。"
         )
     if pubs:
-        progress.progress(25, text="Phase 2.5: 詳細フィールド取得中...")
+        progress.progress(25, text="Phase 3: 詳細フィールド取得中...")
         try:
             heavy_docs, bad_heavy = _fetch_publication_docs_tolerant(pubs, FIELDS_REQ_HEAVY, api_key)
             if bad_heavy:
                 st.warning(
-                    f"Phase 2.5: API 400要因の公報番号を {len(bad_heavy)} 件スキップしました。"
+                    f"Phase 3: API 400要因の公報番号を {len(bad_heavy)} 件スキップしました。"
                 )
         except requests.HTTPError as e:
             status = getattr(e.response, "status_code", None)
             if status == 400:
                 # 念のため入力由来の公報番号で再実行（不正値混入時のフォールバック）
-                st.warning("Phase 2.5: 400発生のため、入力ファイルの公報番号で再試行します。")
+                st.warning("Phase 3: 400発生のため、入力ファイルの公報番号で再試行します。")
                 heavy_docs, bad_heavy_fallback = _fetch_publication_docs_tolerant(pub_numbers, FIELDS_REQ_HEAVY, api_key)
                 if bad_heavy_fallback:
                     st.warning(
-                        f"Phase 2.5(再試行): API 400要因の公報番号を {len(bad_heavy_fallback)} 件スキップしました。"
+                        f"Phase 3(再試行): API 400要因の公報番号を {len(bad_heavy_fallback)} 件スキップしました。"
                     )
             else:
                 raise
@@ -870,17 +870,17 @@ def run_pipeline(pub_numbers: list[str], api_key: str, include_dwpi_abstract: bo
         recovery_stats = _recover_heavy_fields_if_needed(merged_docs, api_key)
         if recovery_stats["targeted"] > 0:
             st.info(
-                "Phase 2.5: 欠損が疑われる公報を再照会しました "
+                "Phase 3: 欠損が疑われる公報を再照会しました "
                 f"(対象={recovery_stats['targeted']}件, 取得doc={recovery_stats['retried_docs']}件)"
             )
         if recovery_stats["unresolved"] > 0:
             st.warning(
-                "Phase 2.5: 再照会後も主要項目が空の公報が "
+                "Phase 3: 再照会後も主要項目が空の公報が "
                 f"{recovery_stats['unresolved']} 件あります（元データ未収録の可能性あり）。"
             )
-    progress.progress(40, text="Phase 2.5 完了")
+    progress.progress(40, text="Phase 3 完了")
 
-    # Phase 2.6 Claims（現UIでは未選択項目のためデフォルトでスキップ）
+    # Phase 4 Claims（現UIでは未選択項目のためデフォルトでスキップ）
     guids = list(OrderedDict.fromkeys(
         str(d.get("GUID", "")).strip()
         for d in merged_docs
@@ -888,7 +888,7 @@ def run_pipeline(pub_numbers: list[str], api_key: str, include_dwpi_abstract: bo
     ))
     include_claims = False
     if include_claims and guids:
-        progress.progress(45, text=f"Phase 2.6: クレーム取得中 ({len(guids)} 件)...")
+        progress.progress(45, text=f"Phase 4: クレーム取得中 ({len(guids)} 件)...")
         claims_map = fetch_claims_by_guid(guids, api_key)
         for d in merged_docs:
             g = str(d.get("GUID", "")).strip()
@@ -898,11 +898,11 @@ def run_pipeline(pub_numbers: list[str], api_key: str, include_dwpi_abstract: bo
                 d["_INDEPENDENT_CLAIMS"]  = normalize_claim_text(rec.get("INDEPENDENT_CLAIMS", ""))
                 d["_FIRST_CLAIM"]         = normalize_claim_text(rec.get("FIRST_CLAIM", ""))
     else:
-        progress.progress(65, text="Phase 2.6 スキップ")
+        progress.progress(65, text="Phase 4 スキップ")
 
-    # Phase 2.7 Abstracts
+    # Phase 5 Abstracts
     if include_dwpi_abstract and guids:
-        progress.progress(66, text="Phase 2.7: DWPI 抄録取得中...")
+        progress.progress(66, text="Phase 5: DWPI 抄録取得中...")
         abstract_map = fetch_abstracts_by_guid(guids, api_key)
         for d in merged_docs:
             g = str(d.get("GUID", "")).strip()
@@ -912,11 +912,11 @@ def run_pipeline(pub_numbers: list[str], api_key: str, include_dwpi_abstract: bo
                 d["_ABST_ADVANTAGE"] = rec.get("ADVANTAGE", "")
                 d["_ABST_USE"]       = rec.get("USE", "")
     else:
-        progress.progress(75, text="Phase 2.7 スキップ")
+        progress.progress(75, text="Phase 5 スキップ")
 
-    # Phase 2.8 Priorities
+    # Phase 6 Priorities
     if guids:
-        progress.progress(76, text="Phase 2.8: 優先権情報取得中...")
+        progress.progress(76, text="Phase 6: 優先権情報取得中...")
         priorities_map = fetch_priorities_by_guid(guids, api_key)
         for d in merged_docs:
             g = str(d.get("GUID", "")).strip()
@@ -924,11 +924,11 @@ def run_pipeline(pub_numbers: list[str], api_key: str, include_dwpi_abstract: bo
                 continue
             d["_PRIORITIES"] = priorities_map.get(g, "")
     else:
-        progress.progress(76, text="Phase 2.8 スキップ")
+        progress.progress(76, text="Phase 6 スキップ")
 
-    # Phase 2.9 Titles
+    # Phase 7 Titles
     if guids:
-        progress.progress(77, text="Phase 2.9: タイトル取得中...")
+        progress.progress(77, text="Phase 7: タイトル取得中...")
         titles_map = fetch_titles_by_guid(guids, api_key)
         for d in merged_docs:
             g = str(d.get("GUID", "")).strip()
@@ -936,11 +936,11 @@ def run_pipeline(pub_numbers: list[str], api_key: str, include_dwpi_abstract: bo
                 continue
             d["_TITLE"] = titles_map.get(g, "")
     else:
-        progress.progress(77, text="Phase 2.9 スキップ")
+        progress.progress(77, text="Phase 7 スキップ")
 
-    # Phase 2.95 Assignee codes (DWPI_ASSIGNEES.CODE)
+    # Phase 8 Assignee codes (DWPI_ASSIGNEES.CODE)
     if guids:
-        progress.progress(78, text="Phase 2.95: 出願人コード取得中...")
+        progress.progress(78, text="Phase 8: 出願人コード取得中...")
         assignee_code_map = fetch_assignee_codes_by_guid(guids, api_key)
         for d in merged_docs:
             g = str(d.get("GUID", "")).strip()
@@ -949,29 +949,29 @@ def run_pipeline(pub_numbers: list[str], api_key: str, include_dwpi_abstract: bo
             # 出願人コードは Document API(DWPI_ASSIGNEES.CODE) を採用
             d["_ASSIGNEE_CODE_CANDIDATES"] = assignee_code_map.get(g, [])
     else:
-        progress.progress(78, text="Phase 2.95 スキップ")
+        progress.progress(78, text="Phase 8 スキップ")
 
-    # Phase 3 Application Number map
-    progress.progress(80, text="Phase 3: 出願番号マップ構築中...")
+    # Phase 9 Application Number map
+    progress.progress(80, text="Phase 9: 出願番号マップ構築中...")
     app_numbers = list(OrderedDict.fromkeys(
         str(d.get("APPLICATION_NUMBER", "")).strip()
         for d in merged_docs
         if str(d.get("APPLICATION_NUMBER", "")).strip()
     ))
     app_map = build_appnum_to_pub_map(app_numbers, api_key)
-    progress.progress(88, text="Phase 3 完了")
+    progress.progress(88, text="Phase 9 完了")
 
-    # Phase 3.5 DWPI family
-    progress.progress(89, text="Phase 3.5: DWPIファミリー取得中...")
+    # Phase 10 DWPI family
+    progress.progress(89, text="Phase 10: DWPIファミリー取得中...")
     acc_list = list(OrderedDict.fromkeys(
         str(d.get("DWPI_ACCESSION_NUMBER", "")).strip()
         for d in merged_docs
         if str(d.get("DWPI_ACCESSION_NUMBER", "")).strip()
     ))
     fam_map = build_acc_to_dwpi_family_map(acc_list, api_key)
-    progress.progress(97, text="Phase 3.5 完了")
+    progress.progress(97, text="Phase 10 完了")
 
-    # Phase 4 Build output rows
+    # Phase 11 Build output rows
     rows = build_output_rows(merged_docs, app_map, fam_map)
     rows = _reorder_rows_by_input_pubnums(rows, pub_numbers)
     progress.progress(100, text=f"完了: {len(rows)} 行を生成しました")
