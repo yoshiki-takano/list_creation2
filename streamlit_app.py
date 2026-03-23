@@ -484,6 +484,73 @@ def _fetch_publication_docs_tolerant(values: list[str], fields: list[str], api_k
     return docs, bad_values
 
 
+def _is_nonempty_text(value) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (list, tuple, set)):
+        return any(_is_nonempty_text(v) for v in value)
+    return bool(str(value).strip())
+
+
+def _doc_needs_heavy_recovery(doc: dict) -> bool:
+    """重フィールド由来の主要3項目がすべて空なら再取得対象とみなす。"""
+    pub = str(doc.get("PUBLICATION_NUMBER", "")).strip()
+    if not pub:
+        return False
+
+    has_assignee = _is_nonempty_text(doc.get("_ASSIGNEE_CANDIDATES"))
+    has_inventor = _is_nonempty_text(doc.get("_INVENTOR_CANDIDATES"))
+    has_classification = _is_nonempty_text(doc.get("CPC_CURRENT")) or _is_nonempty_text(doc.get("JP_CLASS_FI_CODE"))
+
+    return not (has_assignee or has_inventor or has_classification)
+
+
+def _recover_heavy_fields_if_needed(merged_docs: list[dict], api_key: str) -> dict[str, int]:
+    """HEAVY取得で取りこぼした公報を対象に再照会して再マージする。"""
+    targets = list(OrderedDict.fromkeys(
+        str(d.get("PUBLICATION_NUMBER", "")).strip()
+        for d in merged_docs
+        if _doc_needs_heavy_recovery(d)
+    ))
+    if not targets:
+        return {"targeted": 0, "retried_docs": 0, "unresolved": 0}
+
+    retried_docs = 0
+
+    # 1) まず対象をまとめて再照会
+    docs_retry, _ = _fetch_publication_docs_tolerant(targets, FIELDS_REQ_HEAVY, api_key)
+    if docs_retry:
+        merge_heavy_fields(merged_docs, docs_retry)
+        retried_docs += len(docs_retry)
+
+    unresolved = list(OrderedDict.fromkeys(
+        str(d.get("PUBLICATION_NUMBER", "")).strip()
+        for d in merged_docs
+        if _doc_needs_heavy_recovery(d)
+    ))
+
+    # 2) まだ空なら単票で再照会（バッチ応答揺れ対策）
+    for pub in unresolved:
+        one_docs, _ = _fetch_publication_docs_tolerant([pub], FIELDS_REQ_HEAVY, api_key)
+        if one_docs:
+            merge_heavy_fields(merged_docs, one_docs)
+            retried_docs += len(one_docs)
+
+    unresolved_after = list(OrderedDict.fromkeys(
+        str(d.get("PUBLICATION_NUMBER", "")).strip()
+        for d in merged_docs
+        if _doc_needs_heavy_recovery(d)
+    ))
+
+    return {
+        "targeted": len(targets),
+        "retried_docs": retried_docs,
+        "unresolved": len(unresolved_after),
+    }
+
+
 def _extract_publication_numbers(series: pd.Series) -> tuple[list[str], list[str]]:
     """
     入力列から公報番号を抽出して正規化する。
@@ -798,6 +865,19 @@ def run_pipeline(pub_numbers: list[str], api_key: str, include_dwpi_abstract: bo
             else:
                 raise
         merge_heavy_fields(merged_docs, heavy_docs)
+
+        # HEAVY取得で一部取りこぼしが起きる場合があるため、欠損行のみ再照会する
+        recovery_stats = _recover_heavy_fields_if_needed(merged_docs, api_key)
+        if recovery_stats["targeted"] > 0:
+            st.info(
+                "Phase 2.5: 欠損が疑われる公報を再照会しました "
+                f"(対象={recovery_stats['targeted']}件, 取得doc={recovery_stats['retried_docs']}件)"
+            )
+        if recovery_stats["unresolved"] > 0:
+            st.warning(
+                "Phase 2.5: 再照会後も主要項目が空の公報が "
+                f"{recovery_stats['unresolved']} 件あります（元データ未収録の可能性あり）。"
+            )
     progress.progress(40, text="Phase 2.5 完了")
 
     # Phase 2.6 Claims（現UIでは未選択項目のためデフォルトでスキップ）
