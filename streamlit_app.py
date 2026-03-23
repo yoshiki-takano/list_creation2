@@ -860,6 +860,52 @@ def run_pipeline(pub_numbers: list[str], api_key: str, include_dwpi_abstract: bo
 
     # Phase 1
     docs, bad_light = _fetch_publication_docs_tolerant(pub_numbers, FIELDS_REQ_LIGHT, api_key)
+    bad_light_set = {str(x).strip().upper() for x in bad_light if str(x).strip()}
+
+    # ベースドキュメント未返却の公報番号は単票で再取得を試みる
+    found_pub_set = {
+        str(d.get("PUBLICATION_NUMBER", "")).strip().upper()
+        for d in docs
+        if str(d.get("PUBLICATION_NUMBER", "")).strip()
+    }
+    missing_base = [
+        str(pn).strip().upper()
+        for pn in pub_numbers
+        if str(pn).strip().upper() and str(pn).strip().upper() not in found_pub_set and str(pn).strip().upper() not in bad_light_set
+    ]
+    missing_base = list(OrderedDict.fromkeys(missing_base))
+
+    if missing_base:
+        st.info(f"Phase 1: ベースドキュメント未返却 {len(missing_base)} 件に対して再取得を実行します。")
+        retry_docs: list[dict] = []
+        retry_bad: list[str] = []
+        for pn in missing_base:
+            one_docs, one_bad = _fetch_publication_docs_tolerant([pn], FIELDS_REQ_LIGHT, api_key)
+            if one_docs:
+                retry_docs.extend(one_docs)
+            if one_bad:
+                retry_bad.extend(one_bad)
+
+        if retry_docs:
+            docs.extend(retry_docs)
+
+        if retry_bad:
+            bad_light_set.update(str(x).strip().upper() for x in retry_bad if str(x).strip())
+
+        found_pub_set_after = {
+            str(d.get("PUBLICATION_NUMBER", "")).strip().upper()
+            for d in docs
+            if str(d.get("PUBLICATION_NUMBER", "")).strip()
+        }
+        still_missing = [pn for pn in missing_base if pn not in found_pub_set_after]
+        if still_missing:
+            st.warning(
+                f"Phase 1: 再取得後もベースドキュメント未返却が {len(still_missing)} 件あります。"
+            )
+            with st.expander("Phase 1 再取得後も未返却の公報番号（先頭20件）"):
+                st.write(still_missing[:20])
+
+    bad_light = list(OrderedDict.fromkeys(list(bad_light) + [x for x in bad_light_set if x]))
     if bad_light:
         st.warning(
             f"Phase 1: API 400要因の公報番号を {len(bad_light)} 件スキップしました。"
