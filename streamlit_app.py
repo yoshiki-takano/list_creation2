@@ -54,6 +54,28 @@ normalize_claim_text = _mod.normalize_claim_text
 from collections import OrderedDict
 
 
+# Phase 1: patents/search で取得する最小項目
+# PUBLICATION_NUMBER は未返却判定と再取得制御に使うため内部的に保持する。
+PHASE1_SEARCH_FIELDS = [
+    "GUID",
+    "PUBLICATION_DATE",
+    "APPLICATION_DATE",
+    "DSI_STRENGTH_INDEX",
+    "PUBLICATION_NUMBER",
+]
+
+# Phase 1 補完: patents/document/json で GUID から取得する項目
+PHASE1_DOC_FIELDS = [
+    "GUID",
+    "DWPI_ACCESSION_NUMBER",
+    "PUBLICATION_NUMBER",
+    "DEAD_ALIVE_STATUS",
+    "APPLICATION_NUMBER",
+    "GRANT_DATE",
+    "DWPI_TITLE",
+]
+
+
 # Clarivate 検索に投げる PUBLICATION_NUMBER の簡易バリデーション
 _PUBNUM_RE = re.compile(r"^[A-Z]{2}[0-9A-Z]+$")
 
@@ -375,6 +397,77 @@ def fetch_assignee_codes_by_guid(guids: list[str], api_key: str) -> dict[str, li
                         raise
                     time.sleep(delay)
                     delay *= 2
+    return out
+
+
+def fetch_phase1_doc_fields_by_guid(guids: list[str], api_key: str) -> dict[str, dict]:
+    """Document API から GUID ごとに Phase 1 補完項目を取得する。"""
+    guids = list(OrderedDict.fromkeys(
+        str(g).strip()
+        for g in guids
+        if str(g).strip()
+    ))
+    if not guids:
+        return {}
+
+    doc_api_url = getattr(_mod, "DOC_API_URL", "https://api.clarivate.com/patents/document/json/")
+    doc_batch_size = int(getattr(_mod, "DOC_BATCH_SIZE", 40))
+    timeout = getattr(_mod, "TIMEOUT", (10, 60))
+    hdr = {
+        "X-ApiKey": api_key,
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+
+    out: dict[str, dict] = {}
+    with requests.Session() as s:
+        total = len(guids)
+        for i in range(0, total, doc_batch_size):
+            chunk = guids[i:i + doc_batch_size]
+            payload = {
+                "GUIDS": chunk,
+                "FIELDS": PHASE1_DOC_FIELDS,
+            }
+            attempts, delay = 3, 1.0
+            for a in range(1, attempts + 1):
+                try:
+                    r = s.post(doc_api_url, headers=hdr, json=payload, timeout=timeout)
+                    r.raise_for_status()
+                    j = r.json()
+                    res = j.get("results", {}) or {}
+                    if not isinstance(res, dict):
+                        res = {}
+
+                    for guid_key, rec in res.items():
+                        if not isinstance(rec, dict):
+                            rec = {}
+                        out[str(guid_key)] = {
+                            "DWPI_ACCESSION_NUMBER": str(rec.get("DWPI_ACCESSION_NUMBER", "") or "").strip(),
+                            "PUBLICATION_NUMBER": str(rec.get("PUBLICATION_NUMBER", "") or "").strip(),
+                            "DEAD_ALIVE_STATUS": str(rec.get("DEAD_ALIVE_STATUS", "") or "").strip(),
+                            "APPLICATION_NUMBER": str(rec.get("APPLICATION_NUMBER", "") or "").strip(),
+                            "GRANT_DATE": str(rec.get("GRANT_DATE", "") or "").strip(),
+                            "DWPI_TITLE": str(rec.get("DWPI_TITLE", "") or "").strip(),
+                        }
+                    break
+                except requests.HTTPError as e:
+                    status = getattr(e.response, "status_code", None)
+                    retriable = status in (408, 429, 500, 502, 503, 504)
+                    if (not retriable) or (a == attempts):
+                        raise
+                    if status == 429:
+                        ra = (getattr(e.response, "headers", None) or {}).get("Retry-After")
+                        wait = float(ra) if ra and str(ra).replace(".", "", 1).isdigit() else delay
+                        time.sleep(wait)
+                    else:
+                        time.sleep(delay)
+                    delay *= 2
+                except requests.RequestException:
+                    if a == attempts:
+                        raise
+                    time.sleep(delay)
+                    delay *= 2
+
     return out
 
 
@@ -859,7 +952,7 @@ def run_pipeline(pub_numbers: list[str], api_key: str, include_dwpi_abstract: bo
     progress = st.progress(0, text="Phase 1: 公報番号で検索中...")
 
     # Phase 1
-    docs, bad_light = _fetch_publication_docs_tolerant(pub_numbers, FIELDS_REQ_LIGHT, api_key)
+    docs, bad_light = _fetch_publication_docs_tolerant(pub_numbers, PHASE1_SEARCH_FIELDS, api_key)
     bad_light_set = {str(x).strip().upper() for x in bad_light if str(x).strip()}
 
     # ベースドキュメント未返却の公報番号は単票で再取得を試みる
@@ -880,7 +973,7 @@ def run_pipeline(pub_numbers: list[str], api_key: str, include_dwpi_abstract: bo
         retry_docs: list[dict] = []
         retry_bad: list[str] = []
         for pn in missing_base:
-            one_docs, one_bad = _fetch_publication_docs_tolerant([pn], FIELDS_REQ_LIGHT, api_key)
+            one_docs, one_bad = _fetch_publication_docs_tolerant([pn], PHASE1_SEARCH_FIELDS, api_key)
             if one_docs:
                 retry_docs.extend(one_docs)
             if one_bad:
@@ -912,6 +1005,32 @@ def run_pipeline(pub_numbers: list[str], api_key: str, include_dwpi_abstract: bo
         )
         with st.expander("Phase 1 スキップ公報番号（先頭20件）"):
             st.write(bad_light[:20])
+
+    # patents/document/json で Phase 1 の残り項目を GUID ベースで補完
+    phase1_guids = list(OrderedDict.fromkeys(
+        str(d.get("GUID", "")).strip()
+        for d in docs
+        if str(d.get("GUID", "")).strip()
+    ))
+    if phase1_guids:
+        doc_fields_map = fetch_phase1_doc_fields_by_guid(phase1_guids, api_key)
+        for d in docs:
+            g = str(d.get("GUID", "")).strip()
+            rec = doc_fields_map.get(g)
+            if not rec:
+                continue
+            for k in (
+                "DWPI_ACCESSION_NUMBER",
+                "PUBLICATION_NUMBER",
+                "DEAD_ALIVE_STATUS",
+                "APPLICATION_NUMBER",
+                "GRANT_DATE",
+                "DWPI_TITLE",
+            ):
+                v = str(rec.get(k, "") or "").strip()
+                if v:
+                    d[k] = v
+
     progress.progress(15, text=f"Phase 1 完了: {len(docs)} 件取得")
 
     # Phase 2
