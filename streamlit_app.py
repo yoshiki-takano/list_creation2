@@ -167,18 +167,27 @@ OPTIONAL_FIELD_DEFAULTS = {
     "その他": False,
     "MEMO1": False,
     "MEMO2": False,
-    "出願人コード": False,
     "発明者": False,
+    "出願人コード": False,
     "登録日": False,
     "DWPIタイトル": False,
     "DWPIファミリ": False,
+    "抄録": False,
     "DWPI抄録（新規性）": False,
     "DWPI抄録（優位性）": False,
     "DWPI抄録（用途）": False,
     "DSI index": False,
+    "請求項1": False,
+    "独立請求項": False,
+    "全請求項": False,
 }
 
-DISABLED_OPTIONAL_FIELDS = set()
+DISABLED_OPTIONAL_FIELDS = {
+    "抄録",
+    "請求項1",
+    "独立請求項",
+    "全請求項",
+}
 
 OPTIONAL_CHECKBOX_LABELS = {
     "分類コード": "分類コード (CODE)",
@@ -228,6 +237,38 @@ INPUT_FIELD_CANDIDATES = {
 
 def _to_output_field(display_name: str) -> str:
     return DISPLAY_TO_OUTPUT_FIELD.get(display_name, display_name)
+
+
+def _is_api_fetched_field(display_name: str) -> bool:
+    """UI上でマーカー付与対象の項目かを返す。"""
+    marked_fields = {
+        "分類コード",
+        "ランク",
+        "その他",
+        "MEMO1",
+        "MEMO2",
+        "特許分類",
+        "出願人コード",
+        "発明者",
+        "登録日",
+        "DSI index",
+        "ステータス",
+        "公開番号",
+        "登録番号",
+        "優先権情報",
+        "五庁有効ファミリ",
+        "五庁失効ファミリ",
+        "その他ファミリ",
+        "請求項1",
+        "独立請求項",
+    }
+    return display_name not in marked_fields
+
+
+def _ui_label_with_marker(display_name: str, base_label: str | None = None) -> str:
+    """UI表示名に必要であれば * マーカーを付与する。"""
+    label = display_name if base_label is None else base_label
+    return f"{label}*" if _is_api_fetched_field(display_name) else label
 
 
 def _norm_col_name(name: str) -> str:
@@ -1164,9 +1205,10 @@ if uploaded is not None:
 st.header("2. 取得項目設定")
 
 required_fields = [_to_output_field(x) for x in REQUIRED_FIELDS_DISPLAY]
+required_display_labels = [_ui_label_with_marker(x) for x in REQUIRED_FIELDS_DISPLAY]
 
 st.caption("必須項目")
-st.write(" / ".join(REQUIRED_FIELDS_DISPLAY))
+st.write(" / ".join(required_display_labels))
 
 st.caption("オプション項目")
 optional_cols = st.columns(4)
@@ -1176,7 +1218,8 @@ rows_per_col = 5
 for i, display_name in enumerate(optional_display_names):
     col_idx = min(i // rows_per_col, 3)
     col = optional_cols[col_idx]
-    label = OPTIONAL_CHECKBOX_LABELS.get(display_name, display_name)
+    label_base = OPTIONAL_CHECKBOX_LABELS.get(display_name, display_name)
+    label = _ui_label_with_marker(display_name, label_base)
     key = f"opt_{display_name}"
     is_disabled = display_name in DISABLED_OPTIONAL_FIELDS
     if is_disabled:
@@ -1193,8 +1236,9 @@ for i, display_name in enumerate(optional_display_names):
 use_input_priority = st.checkbox(
     "入力ファイルに同名列がある項目は、API値ではなく入力ファイル値を優先して使う",
     value=False,
-    # help="分類コード/ランク/その他 は API 取得項目ではないため、選択時は入力ファイルの値を使用します。",
+    help="※ 項目名の後ろに「*」が付与されている項目が入力ファイル値を優先する対象です。",
 )
+# st.caption("※ 項目名の後ろに「*」が付与されている項目が入力ファイル値を優先する対象です。")
 
 selected_field_set = set(required_fields) | set(selected_optional_fields)
 selected_fields = [
