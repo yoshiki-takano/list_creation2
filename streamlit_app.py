@@ -104,6 +104,7 @@ DISPLAY_TO_OUTPUT_FIELD = {
     "五庁有効ファミリー": "五庁有効ファミリ",
     "五庁失効ファミリー": "五庁失効ファミリ",
     "その他ファミリー": "その他ファミリ",
+    "その他": "OTHER",
 }
 
 REQUIRED_FIELDS_DISPLAY = [
@@ -134,13 +135,15 @@ FIELD_ORDER_DISPLAY = [
     "分類コード",
     "ランク",
     "その他",
+    "MEMO1",
+    "MEMO2",
     "公開日",
     "ステータス",
     "出願人/権利者",
     "出願人コード",
     "タイトル",
-    "発明者",
     "DWPIタイトル",
+    "発明者",
     "公開番号",
     "登録番号",
     "登録日",
@@ -162,6 +165,8 @@ OPTIONAL_FIELD_DEFAULTS = {
     "分類コード": True,
     "ランク": True,
     "その他": False,
+    "MEMO1": False,
+    "MEMO2": False,
     "出願人コード": False,
     "発明者": False,
     "登録日": False,
@@ -175,7 +180,13 @@ OPTIONAL_FIELD_DEFAULTS = {
 
 DISABLED_OPTIONAL_FIELDS = set()
 
-INPUT_ONLY_FIELDS = {"分類コード", "ランク", "その他", "PDFリンク"}
+OPTIONAL_CHECKBOX_LABELS = {
+    "分類コード": "分類コード (CODE)",
+    "ランク": "ランク (RANK)",
+    "その他": "OTHER",
+}
+
+INPUT_ONLY_FIELDS = {"分類コード", "ランク", "その他", "OTHER", "PDFリンク", "MEMO1", "MEMO2"}
 
 INPUT_FIELD_CANDIDATES = {
     "国コード": ["国コード", "国名コード", "COUNTRY", "COUNTRY_CODE"],
@@ -183,7 +194,10 @@ INPUT_FIELD_CANDIDATES = {
     "公報番号": ["公報番号", "PUBLICATION NUMBER", "PUBLICATION_NUMBER"],
     "分類コード": ["分類コード", "CODE"],
     "ランク": ["ランク", "RANK"],
-    "その他": ["その他", "OTHER"],
+    # "その他": ["その他", "OTHER"],
+    "OTHER": ["OTHER"],
+    "MEMO1": ["MEMO1", "MEMO 1"],
+    "MEMO2": ["MEMO2", "MEMO 2"],
     "PDFリンク": ["PDFリンク", "PDF コピー", "PDF copy"],
     "公開日": ["公開日", "公報発行日","PUBLICATION_DATE"],
     "ステータス": ["ステータス", "STATUS", "DEAD_ALIVE_STATUS"],
@@ -1155,19 +1169,20 @@ st.caption("必須項目")
 st.write(" / ".join(REQUIRED_FIELDS_DISPLAY))
 
 st.caption("オプション項目")
-optional_cols = st.columns(3)
+optional_cols = st.columns(4)
 selected_optional_fields: list[str] = []
 optional_display_names = list(OPTIONAL_FIELD_DEFAULTS.keys())
-rows_per_col = max(1, (len(optional_display_names) + 2) // 3)
+rows_per_col = 5
 for i, display_name in enumerate(optional_display_names):
-    col_idx = min(i // rows_per_col, 2)
+    col_idx = min(i // rows_per_col, 3)
     col = optional_cols[col_idx]
+    label = OPTIONAL_CHECKBOX_LABELS.get(display_name, display_name)
     key = f"opt_{display_name}"
     is_disabled = display_name in DISABLED_OPTIONAL_FIELDS
     if is_disabled:
         st.session_state[key] = False
     checked = col.checkbox(
-        display_name,
+        label,
         value=False if is_disabled else OPTIONAL_FIELD_DEFAULTS[display_name],
         key=key,
         disabled=is_disabled,
@@ -1934,7 +1949,7 @@ if "result_rows" in st.session_state:
         "国コード": 8, "国名コード": 8, "ステータス": 8,
         "ファミリ番号": 12,
         "公報番号": 16, "公開番号": 16, "登録番号": 16, "出願番号": 16,
-        "分類コード": 14, "ランク": 14, "その他": 14,
+        "分類コード": 14, "ランク": 14, "その他": 14, "OTHER": 14, "MEMO1": 14, "MEMO2": 14,
         "公開日": 11, "出願日": 11, "登録日": 11,
         "出願人/権利者": 30, "特許分類": 30, "優先権情報": 30,
         "五庁有効ファミリ": 30, "五庁失効ファミリ": 30, "その他ファミリ": 30,
