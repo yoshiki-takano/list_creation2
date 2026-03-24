@@ -109,6 +109,7 @@ DISPLAY_TO_OUTPUT_FIELD = {
 REQUIRED_FIELDS_DISPLAY = [
     "国コード",
     "ファミリ番号",
+    "PDFリンク",
     "公報番号",
     "公開日",
     "ステータス",
@@ -161,7 +162,6 @@ OPTIONAL_FIELD_DEFAULTS = {
     "分類コード": True,
     "ランク": True,
     "その他": False,
-    "PDFリンク": True,
     "出願人コード": False,
     "発明者": False,
     "登録日": False,
