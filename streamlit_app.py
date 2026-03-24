@@ -120,7 +120,6 @@ REQUIRED_FIELDS_DISPLAY = [
     "出願番号",
     "優先権情報",
     "特許分類",
-    "DWPIファミリ",
     "五庁有効ファミリ",
     "五庁失効ファミリ",
     "その他ファミリ",
@@ -167,6 +166,7 @@ OPTIONAL_FIELD_DEFAULTS = {
     "発明者": False,
     "登録日": False,
     "DWPIタイトル": False,
+    "DWPIファミリ": False,
     "DWPI抄録（新規性）": False,
     "DWPI抄録（優位性）": False,
     "DWPI抄録（用途）": False,
@@ -191,7 +191,7 @@ INPUT_FIELD_CANDIDATES = {
     "タイトル": ["タイトル", "TITLE", "TITLES.TEXT"],
     "出願人コード": ["出願人コード", "ASSIGNEE_CODE"],
     "発明者": ["発明者", "INVENTOR", "INVENTOR_NAME"],
-    "DWPIタイトル": ["DWPIタイトル", "DWPI_TITLE"],
+    "出願人コード": ["出願人コード", "ASSIGNEE_CODE"],
     "公開番号": ["公開番号"],
     "登録番号": ["登録番号"],
     "登録日": ["登録日", "GRANT_DATE"],
@@ -216,6 +216,13 @@ def _to_output_field(display_name: str) -> str:
 def _norm_col_name(name: str) -> str:
     s = str(name).strip().upper()
     return re.sub(r"[\s_]+", "", s)
+
+
+def _to_text_keep_zero(value) -> str:
+    """None は空文字にし、0 は "0" として保持する。"""
+    if value is None:
+        return ""
+    return str(value).strip()
 
 
 def _titles_to_text_list(value) -> list[str]:
@@ -491,14 +498,21 @@ def fetch_phase1_doc_fields_by_guid(guids: list[str], api_key: str) -> dict[str,
     return out
 
 
-def _search_docs_with_basic_in_fallback(field_name: str, values: list[str], fields: list[str], api_key: str) -> list[dict]:
+def _search_docs_with_basic_in_fallback(
+    field_name: str,
+    values: list[str],
+    fields: list[str],
+    api_key: str,
+    timeout=None,
+) -> list[dict]:
     """BASIC IN 検索を array→string の順で試行し、必要時にページングする。"""
     values = [str(v).strip() for v in values if str(v).strip()]
     if not values:
         return []
 
     api_url = getattr(_mod, "API_URL", "https://api.clarivate.com/patents/search")
-    timeout = getattr(_mod, "TIMEOUT", 60)
+    if timeout is None:
+        timeout = getattr(_mod, "TIMEOUT", 60)
     batch_size = int(getattr(_mod, "BATCH_SIZE", 80))
     page_limit = 1000
     headers = {
@@ -582,8 +596,9 @@ def _search_docs_with_basic_in_fallback_tolerant(
     fields: list[str],
     api_key: str,
     split_size: int = 80,
+    timeout=None,
 ) -> tuple[list[dict], list[str]]:
-    """BASIC IN検索で 400 が混ざる場合、問題値を隔離して処理継続する。"""
+    """BASIC IN検索で 400/500 が混ざる場合、問題値を隔離して処理継続する。"""
     cleaned = [str(v).strip() for v in values if str(v).strip()]
     if not cleaned:
         return [], []
@@ -595,11 +610,11 @@ def _search_docs_with_basic_in_fallback_tolerant(
         if not chunk:
             return
         try:
-            docs.extend(_search_docs_with_basic_in_fallback(field_name, chunk, fields, api_key))
+            docs.extend(_search_docs_with_basic_in_fallback(field_name, chunk, fields, api_key, timeout=timeout))
             return
         except requests.HTTPError as e:
             status = getattr(e.response, "status_code", None)
-            if status != 400:
+            if status not in (400, 500):
                 raise
             if len(chunk) == 1:
                 bad_values.append(chunk[0])
@@ -626,7 +641,17 @@ def fetch_phase1_search_fields_by_guid(guids: list[str], api_key: str) -> dict[s
     if not guids:
         return {}
 
-    docs = _search_guid_docs_with_string_fallback(guids, PHASE1_SEARCH_BY_GUID_FIELDS, api_key)
+    docs, bad_guids = _search_docs_with_basic_in_fallback_tolerant(
+        "GUID",
+        guids,
+        PHASE1_SEARCH_BY_GUID_FIELDS,
+        api_key,
+    )
+    if bad_guids:
+        st.warning(
+            f"Phase 1: GUID 補完検索で 400 要因のGUIDを {len(bad_guids)} 件スキップしました。"
+        )
+
     out: dict[str, dict] = {}
     for d in docs:
         g = str(d.get("GUID", "") or "").strip()
@@ -635,7 +660,7 @@ def fetch_phase1_search_fields_by_guid(guids: list[str], api_key: str) -> dict[s
         out[g] = {
             "PUBLICATION_DATE": str(d.get("PUBLICATION_DATE", "") or "").strip(),
             "APPLICATION_DATE": str(d.get("APPLICATION_DATE", "") or "").strip(),
-            "DSI_STRENGTH_INDEX": str(d.get("DSI_STRENGTH_INDEX", "") or "").strip(),
+            "DSI_STRENGTH_INDEX": _to_text_keep_zero(d.get("DSI_STRENGTH_INDEX")),
         }
     return out
 
@@ -670,7 +695,7 @@ def fetch_phase1_search_fields_by_application_number(app_numbers: list[str], api
         out[key] = {
             "PUBLICATION_DATE": str(d.get("PUBLICATION_DATE", "") or "").strip(),
             "APPLICATION_DATE": str(d.get("APPLICATION_DATE", "") or "").strip(),
-            "DSI_STRENGTH_INDEX": str(d.get("DSI_STRENGTH_INDEX", "") or "").strip(),
+            "DSI_STRENGTH_INDEX": _to_text_keep_zero(d.get("DSI_STRENGTH_INDEX")),
         }
     return out
 
@@ -703,7 +728,7 @@ def fetch_phase1_search_fields_by_publication_number(pub_numbers: list[str], api
         out[pub_no] = {
             "PUBLICATION_DATE": str(d.get("PUBLICATION_DATE", "") or "").strip(),
             "APPLICATION_DATE": str(d.get("APPLICATION_DATE", "") or "").strip(),
-            "DSI_STRENGTH_INDEX": str(d.get("DSI_STRENGTH_INDEX", "") or "").strip(),
+            "DSI_STRENGTH_INDEX": _to_text_keep_zero(d.get("DSI_STRENGTH_INDEX")),
         }
     return out
 
@@ -1150,7 +1175,7 @@ for i, display_name in enumerate(optional_display_names):
 use_input_priority = st.checkbox(
     "入力ファイルに同名列がある項目は、API値ではなく入力ファイル値を優先して使う",
     value=False,
-    help="分類コード/ランク/その他 は API 取得項目ではないため、選択時は入力ファイルの値を使用します。",
+    # help="分類コード/ランク/その他 は API 取得項目ではないため、選択時は入力ファイルの値を使用します。",
 )
 
 selected_field_set = set(required_fields) | set(selected_optional_fields)
@@ -1160,9 +1185,9 @@ selected_fields = [
     if _to_output_field(display_name) in selected_field_set
 ]
 
-# 画面表示名と内部列名が異なる項目の補足
-if "DWPIファミリ" in selected_fields:
-    st.caption("※ DWPIファミリーメンバーは出力列名「DWPIファミリ」として扱います。")
+# # 画面表示名と内部列名が異なる項目の補足
+# if "DWPIファミリ" in selected_fields:
+#     st.caption("※ DWPIファミリーメンバーは出力列名「DWPIファミリ」として扱います。")
 
 
 # ================================================================
@@ -1179,6 +1204,374 @@ if not api_key_input:
     st.warning("API Key を入力してください（サイドバー）")
 elif not pub_numbers:
     st.info("ファイルをアップロードして公報番号を読み込んでください")
+
+
+# ================================================================
+# KR 登録特有の補完処理
+# ================================================================
+_KR_FIVE_OFFICES = {"JP", "US", "EP", "CN", "KR"}
+
+
+def _is_kr_registered(pub: str) -> bool:
+    """KR 登録公報（末尾が B + 数字）かを判定する。"""
+    return bool(pub) and pub.startswith("KR") and bool(re.search(r"B\d+$", pub))
+
+
+def _guid_last8_to_date(guid: str) -> str:
+    """GUID から末尾8桁を取り出して YYYY-MM-DD へ変換する。失敗時は空文字。"""
+    digits = re.sub(r"[^0-9]", "", guid)
+    if len(digits) < 8:
+        return ""
+    tail = digits[-8:]
+    try:
+        y, m, dv = int(tail[:4]), int(tail[4:6]), int(tail[6:8])
+        if 1900 <= y <= 2100 and 1 <= m <= 12 and 1 <= dv <= 31:
+            return f"{y:04d}-{m:02d}-{dv:02d}"
+    except ValueError:
+        pass
+    return ""
+
+
+def _supplement_kr_registered_in_merged(merged_docs: list[dict], api_key: str) -> None:
+    """KR 登録公報で空白フィールドを補完する（Phase 10.5）。
+
+    Step 1: 公開日が空なら GUID 末尾8桁から生成。
+    Step 2: 出願日・出願人・発明者・特許分類が空なら DWPI_ACCESSION_NUMBER 検索で補完。
+            DWPI_ACCESSION_NUMBER が不在または検索失敗の場合は PUBLICATION_NUMBER 直接検索にフォールバック。
+    """
+    _split_assignee = getattr(_mod, "_split_assignee_items", lambda x: [x.strip()] if isinstance(x, str) else [])
+    _split_inventor = getattr(_mod, "_split_inventor_items", lambda x: [x.strip()] if isinstance(x, str) else [])
+    _norm_cpc = getattr(_mod, "normalize_cpc_cell", lambda x: str(x))
+
+    # Step 1: GUID 末尾8桁 → 公開日
+    for d in merged_docs:
+        pub = str(d.get("PUBLICATION_NUMBER", "") or "").strip()
+        if not _is_kr_registered(pub):
+            continue
+        if str(d.get("PUBLICATION_DATE", "") or "").strip():
+            continue
+        guid = str(d.get("GUID", "") or "").strip()
+        if not guid:
+            continue
+        date_str = _guid_last8_to_date(guid)
+        if date_str:
+            d["PUBLICATION_DATE"] = date_str
+
+    # Step 2: DWPI_ACCESSION_NUMBER 検索で 出願日・出願人・発明者・特許分類 を補完
+    _DWPI_FIELDS = [
+        "DWPI_ACCESSION_NUMBER",
+        "APPLICATION_NUMBER",
+        "PUBLICATION_NUMBER",
+        "APPLICATION_DATE",
+        "ASSIGNEE_NAME",
+        "INVENTOR_NAME",
+        "CPC_CURRENT",
+    ]
+
+    def _apply_supplement_records(doc: dict, doc_pub: str, records: list[dict]) -> None:
+        """records の先頭から有効値を取り出して doc の空フィールドを埋める。"""
+        same = [r for r in records if str(r.get("PUBLICATION_NUMBER", "") or "").strip().upper() == doc_pub.upper()]
+        kr_other = [r for r in records if r not in same and str(r.get("PUBLICATION_NUMBER", "") or "").startswith("KR")]
+        rest = [r for r in records if r not in same and r not in kr_other]
+        prefer_order = same + kr_other + rest
+
+        # APPLICATION_DATE
+        if not str(doc.get("APPLICATION_DATE", "") or "").strip():
+            for r in prefer_order:
+                v = str(r.get("APPLICATION_DATE", "") or "").strip()
+                if v:
+                    doc["APPLICATION_DATE"] = v
+                    break
+
+        # _ASSIGNEE_CANDIDATES
+        if not _is_nonempty_text(doc.get("_ASSIGNEE_CANDIDATES")):
+            buf = list(doc.get("_ASSIGNEE_CANDIDATES") or [])
+            for r in prefer_order:
+                v = r.get("ASSIGNEE_NAME")
+                if not v:
+                    continue
+                if isinstance(v, str) and v.strip():
+                    buf.extend(_split_assignee(v))
+                elif isinstance(v, (list, tuple, set)):
+                    for item in v:
+                        buf.extend(_split_assignee(str(item)))
+                if buf:
+                    break
+            doc["_ASSIGNEE_CANDIDATES"] = list(OrderedDict.fromkeys(x for x in buf if x))
+
+        # _INVENTOR_CANDIDATES
+        if not _is_nonempty_text(doc.get("_INVENTOR_CANDIDATES")):
+            buf = list(doc.get("_INVENTOR_CANDIDATES") or [])
+            for r in prefer_order:
+                v = r.get("INVENTOR_NAME")
+                if not v:
+                    continue
+                if isinstance(v, str) and v.strip():
+                    buf.extend(_split_inventor(v))
+                elif isinstance(v, (list, tuple, set)):
+                    for item in v:
+                        buf.extend(_split_inventor(str(item)))
+                if buf:
+                    break
+            doc["_INVENTOR_CANDIDATES"] = list(OrderedDict.fromkeys(x for x in buf if x))
+
+        # CPC_CURRENT
+        if not str(doc.get("CPC_CURRENT", "") or "").strip():
+            for r in prefer_order:
+                v = r.get("CPC_CURRENT")
+                if not v:
+                    continue
+                if isinstance(v, str) and v.strip():
+                    doc["CPC_CURRENT"] = v.strip()
+                    break
+                elif isinstance(v, (list, tuple, set)):
+                    items = [str(x).strip() for x in v if str(x).strip()]
+                    if items:
+                        doc["CPC_CURRENT"] = _norm_cpc(items)
+                        break
+
+    # --- 補完対象の振り分け ---
+    # target_accs_by_pub: DWPI_ACCESSION_NUMBER がある場合（優先）
+    # target_pubs_direct: DWPI_ACCESSION_NUMBER が不在の場合（PUBLICATION_NUMBER 検索にフォールバック）
+    target_accs_by_pub: dict[str, str] = {}
+    target_pubs_direct: list[str] = []
+    for d in merged_docs:
+        pub = str(d.get("PUBLICATION_NUMBER", "") or "").strip()
+        if not _is_kr_registered(pub):
+            continue
+        missing = (
+            not str(d.get("APPLICATION_DATE", "") or "").strip()
+            or not _is_nonempty_text(d.get("_ASSIGNEE_CANDIDATES"))
+            or not _is_nonempty_text(d.get("_INVENTOR_CANDIDATES"))
+            or not str(d.get("CPC_CURRENT", "") or "").strip()
+        )
+        if not missing:
+            continue
+        acc = str(d.get("DWPI_ACCESSION_NUMBER", "") or "").strip()
+        if acc:
+            target_accs_by_pub[pub] = acc
+        else:
+            target_pubs_direct.append(pub)
+
+    if not target_accs_by_pub and not target_pubs_direct:
+        return
+
+    # --- DWPI_ACCESSION_NUMBER ベース検索 ---
+    if target_accs_by_pub:
+        accs = list(OrderedDict.fromkeys(target_accs_by_pub.values()))
+        dwpi_docs, bad_accs = _search_docs_with_basic_in_fallback_tolerant(
+            "DWPI_ACCESSION_NUMBER", accs, _DWPI_FIELDS, api_key,
+            timeout=(10, 120),
+        )
+
+        # 400/500 で失敗した accession に対応する pub は PUBLICATION_NUMBER 検索にフォールバック
+        bad_acc_set = set(bad_accs)
+        for pub_key, acc_val in target_accs_by_pub.items():
+            if acc_val in bad_acc_set:
+                target_pubs_direct.append(pub_key)
+
+        # accession → list of records
+        acc_docs: dict[str, list[dict]] = {}
+        for doc in dwpi_docs:
+            acc_key = str(doc.get("DWPI_ACCESSION_NUMBER", "") or "").strip()
+            if acc_key:
+                acc_docs.setdefault(acc_key, []).append(doc)
+
+        for d in merged_docs:
+            pub = str(d.get("PUBLICATION_NUMBER", "") or "").strip()
+            if pub not in target_accs_by_pub:
+                continue
+            acc = target_accs_by_pub[pub]
+            if acc in bad_acc_set:
+                continue  # フォールバック検索で再試行
+            records = acc_docs.get(acc, [])
+            if not records:
+                continue
+            _apply_supplement_records(d, pub, records)
+
+    # --- PUBLICATION_NUMBER ベースのフォールバック検索 ---
+    if target_pubs_direct:
+        target_pubs_direct = list(OrderedDict.fromkeys(target_pubs_direct))
+        pub_fallback_docs, _ = _search_docs_with_basic_in_fallback_tolerant(
+            "PUBLICATION_NUMBER", target_pubs_direct, _DWPI_FIELDS, api_key,
+            timeout=(10, 120),
+        )
+
+        # pub_upper → list of records
+        pub_fallback_map: dict[str, list[dict]] = {}
+        for doc in pub_fallback_docs:
+            pn = str(doc.get("PUBLICATION_NUMBER", "") or "").strip().upper()
+            if pn:
+                pub_fallback_map.setdefault(pn, []).append(doc)
+
+        target_pubs_direct_upper = {p.upper() for p in target_pubs_direct}
+        for d in merged_docs:
+            pub = str(d.get("PUBLICATION_NUMBER", "") or "").strip()
+            if pub.upper() not in target_pubs_direct_upper:
+                continue
+            records = pub_fallback_map.get(pub.upper(), [])
+            if not records:
+                continue
+            _apply_supplement_records(d, pub, records)
+
+
+    # --- APPLICATION_NUMBER ベースの最終フォールバック検索 ---
+    # DWPI_ACCESSION_NUMBER / PUBLICATION_NUMBER 検索後もなお欠損があるものを対象とする
+    def _still_missing(doc: dict) -> bool:
+        return (
+            not str(doc.get("APPLICATION_DATE", "") or "").strip()
+            or not _is_nonempty_text(doc.get("_ASSIGNEE_CANDIDATES"))
+            or not _is_nonempty_text(doc.get("_INVENTOR_CANDIDATES"))
+            or not str(doc.get("CPC_CURRENT", "") or "").strip()
+        )
+
+    target_apps_by_pub: dict[str, str] = {}
+    for d in merged_docs:
+        pub = str(d.get("PUBLICATION_NUMBER", "") or "").strip()
+        if not _is_kr_registered(pub):
+            continue
+        if not _still_missing(d):
+            continue
+        app = str(d.get("APPLICATION_NUMBER", "") or "").strip()
+        if app:
+            target_apps_by_pub[pub] = app
+
+    if target_apps_by_pub:
+        apps = list(OrderedDict.fromkeys(target_apps_by_pub.values()))
+        app_fallback_docs, _ = _search_docs_with_basic_in_fallback_tolerant(
+            "APPLICATION_NUMBER", apps, _DWPI_FIELDS, api_key,
+            timeout=(10, 120),
+        )
+
+        # app_upper -> list of records
+        app_fallback_map: dict[str, list[dict]] = {}
+        for doc in app_fallback_docs:
+            an = str(doc.get("APPLICATION_NUMBER", "") or "").strip().upper()
+            if an:
+                app_fallback_map.setdefault(an, []).append(doc)
+
+        for d in merged_docs:
+            pub = str(d.get("PUBLICATION_NUMBER", "") or "").strip()
+            if pub not in target_apps_by_pub:
+                continue
+            app_key = target_apps_by_pub[pub].upper()
+            records = app_fallback_map.get(app_key, [])
+            if not records:
+                continue
+            _apply_supplement_records(d, pub, records)
+
+
+def _supplement_kr_registered_in_rows(rows: list[dict]) -> None:
+    """KR 登録公報の出力行に登録番号・ファミリ情報を補完する。
+
+    - 登録番号: 空なら公報番号を代入
+    - DWPIファミリ: 自身が含まれていなければ " | " 区切りで追加
+    - ステータスに基づき五庁有効/五庁失効ファミリにも追加
+    """
+    SEP = " | "
+    for row in rows:
+        pub = str(row.get("公報番号", "") or "").strip()
+        if not _is_kr_registered(pub):
+            continue
+
+        # 登録番号: 空なら公報番号
+        if not str(row.get("登録番号", "") or "").strip():
+            row["登録番号"] = pub
+
+        # DWPIファミリ: 自身を追加（なければ）
+        dwpi_fam = str(row.get("DWPIファミリ", "") or "").strip()
+        existing_fam = [x.strip() for x in dwpi_fam.split("|") if x.strip()]
+        if pub not in existing_fam:
+            row["DWPIファミリ"] = dwpi_fam + SEP + pub if dwpi_fam else pub
+
+        # ステータスに基づき五庁有効/五庁失効ファミリに追加
+        status = str(row.get("ステータス", "") or "").strip()
+        country = pub[:2].upper()
+        if country in _KR_FIVE_OFFICES:
+            if status == "有効":
+                five_col = "五庁有効ファミリ"
+            elif status == "失効":
+                five_col = "五庁失効ファミリ"
+            else:
+                five_col = None
+            if five_col:
+                five_val = str(row.get(five_col, "") or "").strip()
+                five_pubs = [x.strip() for x in five_val.split("|") if x.strip()]
+                if pub not in five_pubs:
+                    row[five_col] = five_val + SEP + pub if five_val else pub
+
+
+def _supplement_dsi_for_merged_docs(merged_docs: list[dict], api_key: str) -> None:
+    """最終補完として DSI_STRENGTH_INDEX を再取得して埋める。"""
+    target_pubs = list(OrderedDict.fromkeys(
+        str(d.get("PUBLICATION_NUMBER", "") or "").strip().upper()
+        for d in merged_docs
+        if str(d.get("PUBLICATION_NUMBER", "") or "").strip()
+        and not _to_text_keep_zero(d.get("DSI_STRENGTH_INDEX"))
+    ))
+    if not target_pubs:
+        return
+
+    pub_map = fetch_phase1_search_fields_by_publication_number(target_pubs, api_key)
+
+    for d in merged_docs:
+        if _to_text_keep_zero(d.get("DSI_STRENGTH_INDEX")):
+            continue
+        pub_key = str(d.get("PUBLICATION_NUMBER", "") or "").strip().upper()
+        if not pub_key:
+            continue
+        rec = pub_map.get(pub_key) or {}
+        dsi = _to_text_keep_zero(rec.get("DSI_STRENGTH_INDEX"))
+        if dsi:
+            d["DSI_STRENGTH_INDEX"] = dsi
+
+
+def _normalize_pubnum_key(text: str) -> str:
+    s = str(text or "").strip().upper()
+    s = re.sub(r"\s+", "", s)
+    s = re.sub(r"[^A-Z0-9]", "", s)
+    return s
+
+
+def _supplement_dsi_for_rows(rows: list[dict], api_key: str) -> None:
+    """出力行の DSI index が空欄なら、PUBLICATION_NUMBER 検索で最終補完する。"""
+    targets: list[tuple[int, str]] = []
+    pubs_for_query: list[str] = []
+
+    for i, row in enumerate(rows):
+        if _to_text_keep_zero(row.get("DSI index")):
+            continue
+        pub = str(row.get("公報番号", "") or "").strip()
+        if not pub:
+            continue
+        targets.append((i, pub))
+        pubs_for_query.append(pub)
+
+    pubs_for_query = list(OrderedDict.fromkeys(pubs_for_query))
+    if not pubs_for_query:
+        return
+
+    docs, _ = _search_docs_with_basic_in_fallback_tolerant(
+        "PUBLICATION_NUMBER",
+        pubs_for_query,
+        ["PUBLICATION_NUMBER", "DSI_STRENGTH_INDEX"],
+        api_key,
+        timeout=(10, 120),
+    )
+
+    dsi_map: dict[str, str] = {}
+    for d in docs:
+        pub = _normalize_pubnum_key(str(d.get("PUBLICATION_NUMBER", "") or ""))
+        dsi = _to_text_keep_zero(d.get("DSI_STRENGTH_INDEX"))
+        if pub and dsi and pub not in dsi_map:
+            dsi_map[pub] = dsi
+
+    for idx, pub in targets:
+        if _to_text_keep_zero(rows[idx].get("DSI index")):
+            continue
+        dsi = dsi_map.get(_normalize_pubnum_key(pub), "")
+        if dsi:
+            rows[idx]["DSI index"] = dsi
 
 
 # ================================================================
@@ -1463,8 +1856,17 @@ def run_pipeline(pub_numbers: list[str], api_key: str, include_dwpi_abstract: bo
     fam_map = build_acc_to_dwpi_family_map(acc_list, api_key)
     progress.progress(97, text="Phase 10 完了")
 
+    # Phase 10.5: KR 登録補完（公開日・出願日・出願人・発明者・特許分類）
+    progress.progress(98, text="Phase 10.5: KR 登録補完中...")
+    _supplement_kr_registered_in_merged(merged_docs, api_key)
+
+    # Phase 10.6: DSI 最終補完
+    progress.progress(99, text="Phase 10.6: DSI 補完中...")
+    _supplement_dsi_for_merged_docs(merged_docs, api_key)
+
     # Phase 11 Build output rows
     rows = build_output_rows(merged_docs, app_map, fam_map)
+    _supplement_kr_registered_in_rows(rows)
     rows = _dedupe_rows_by_pubnum(rows)
     rows = _append_missing_input_pub_rows(rows, pub_numbers)
     rows = _reorder_rows_by_input_pubnums(rows, pub_numbers)
@@ -1493,6 +1895,9 @@ if run_btn and pub_numbers and api_key_input:
                 target_fields=selected_fields,
                 use_input_priority=use_input_priority,
             )
+
+        # 最終安全網: 出力行で DSI index が空のものを再補完
+        _supplement_dsi_for_rows(rows, api_key_input)
 
         st.session_state["result_rows"] = rows
         st.session_state["selected_fields"] = selected_fields
@@ -1539,7 +1944,7 @@ if "result_rows" in st.session_state:
     # 表示（改行を含む列は省略表示のため先頭200文字に絞る）
     preview_cols = [
         c for c in selected_fields
-        if c not in ("全請求項（英語）", "独立請求項（英語）", "DWPIファミリーメンバー", "DWPIファミリ")
+        if c not in ("全請求項（英語）", "独立請求項（英語）")
     ]
 
     # column_config で全列を統一幅に設定
