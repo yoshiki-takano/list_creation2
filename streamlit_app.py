@@ -1982,6 +1982,8 @@ if "result_rows" in st.session_state:
 
     st.header("4. 結果")
 
+    dated_base_name = f"{time.strftime('%Y%m%d')}_特許データファイル"
+
     df_out = pd.DataFrame(rows)
     for col in selected_fields:
         if col not in df_out.columns:
@@ -2019,6 +2021,41 @@ if "result_rows" in st.session_state:
     # ---- Excel ダウンロード ----
     xlsx_buf = io.BytesIO()
     workbook = xlsxwriter.Workbook(xlsx_buf, {'in_memory': True})
+
+    # Cover sheet
+    cover_ws = workbook.add_worksheet("Cover")
+    fmt_cover_base = workbook.add_format({
+        'font_name': 'Meiryo UI',
+        'font_size': 10,
+        'font_color': '#000000',
+        'bg_color': '#FFFFFF',
+        'pattern': 1,
+    })
+    fmt_cover_title = workbook.add_format({
+        'font_name': 'Meiryo UI',
+        'font_size': 24,
+        'bold': True,
+        'underline': 1,
+        'font_color': '#000000',
+        'bg_color': '#FFFFFF',
+        'pattern': 1,
+    })
+    fmt_list_title = workbook.add_format({
+        'font_name': 'Meiryo UI',
+        'font_size': 14,
+        'bold': True,
+        'font_color': '#000000',
+        'bg_color': '#FFFFFF',
+        'pattern': 1,
+    })
+
+    # Apply white background and base font to entire sheet via full column range.
+    cover_ws.set_column(0, 16383, 8.43, fmt_cover_base)
+    cover_ws.write('B2', '株式会社〇〇 御中', fmt_cover_title)
+    cover_ws.write('B13', '特許データファイル', fmt_list_title)
+    cover_ws.write('B16', time.strftime('%Y/%m/%d'), fmt_cover_base)
+    cover_ws.write('B17', 'クラリベイト・アナリティクス・ジャパン株式会社', fmt_cover_base)
+
     worksheet = workbook.add_worksheet("List")
 
     fmt_header = workbook.add_format({
@@ -2106,7 +2143,7 @@ if "result_rows" in st.session_state:
     st.download_button(
         label="⬇️ Excel ダウンロード",
         data=xlsx_buf.getvalue(),
-        file_name="result.xlsx",
+        file_name=f"{dated_base_name}.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
 
@@ -2116,6 +2153,6 @@ if "result_rows" in st.session_state:
     st.download_button(
         label="⬇️ CSV ダウンロード",
         data=csv_buf.getvalue().encode("utf-8-sig"),
-        file_name="result.csv",
+        file_name=f"{dated_base_name}.csv",
         mime="text/csv",
     )
