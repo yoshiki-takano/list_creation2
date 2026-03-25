@@ -2051,10 +2051,10 @@ if "result_rows" in st.session_state:
 
     # Apply white background and base font to entire sheet via full column range.
     cover_ws.set_column(0, 16383, 8.43, fmt_cover_base)
-    cover_ws.write('B2', '株式会社〇〇 御中', fmt_cover_title)
-    cover_ws.write('B13', '特許データファイル', fmt_list_title)
-    cover_ws.write('B16', time.strftime('%Y/%m/%d'), fmt_cover_base)
-    cover_ws.write('B17', 'クラリベイト・アナリティクス・ジャパン株式会社', fmt_cover_base)
+    cover_ws.write('B3', '株式会社〇〇 御中', fmt_cover_title)
+    cover_ws.write('B14', '特許データファイル', fmt_list_title)
+    cover_ws.write('B17', time.strftime('%Y/%m/%d'), fmt_cover_base)
+    cover_ws.write('B18', 'クラリベイト・アナリティクス・ジャパン株式会社', fmt_cover_base)
 
     worksheet = workbook.add_worksheet("List")
 
