@@ -1315,6 +1315,21 @@ def _supplement_kr_registered_in_merged(merged_docs: list[dict], api_key: str) -
     _split_inventor = getattr(_mod, "_split_inventor_items", lambda x: [x.strip()] if isinstance(x, str) else [])
     _norm_cpc = getattr(_mod, "normalize_cpc_cell", lambda x: str(x))
 
+    def _safe_tolerant_search(field_name: str, vals: list[str]) -> tuple[list[dict], list[str]]:
+        """KR補完用の安全検索。失敗時は警告して空結果を返し、処理全体は継続する。"""
+        try:
+            return _search_docs_with_basic_in_fallback_tolerant(
+                field_name,
+                vals,
+                _DWPI_FIELDS,
+                api_key,
+                split_size=40,
+                timeout=(10, 120),
+            )
+        except Exception as e:
+            st.warning(f"Phase 10.5: {field_name} 検索で一時エラーのため補完を一部スキップしました ({e})")
+            return [], vals
+
     # Step 1: GUID 末尾8桁 → 公開日
     for d in merged_docs:
         pub = str(d.get("PUBLICATION_NUMBER", "") or "").strip()
@@ -1431,10 +1446,7 @@ def _supplement_kr_registered_in_merged(merged_docs: list[dict], api_key: str) -
     # --- DWPI_ACCESSION_NUMBER ベース検索 ---
     if target_accs_by_pub:
         accs = list(OrderedDict.fromkeys(target_accs_by_pub.values()))
-        dwpi_docs, bad_accs = _search_docs_with_basic_in_fallback_tolerant(
-            "DWPI_ACCESSION_NUMBER", accs, _DWPI_FIELDS, api_key,
-            timeout=(10, 120),
-        )
+        dwpi_docs, bad_accs = _safe_tolerant_search("DWPI_ACCESSION_NUMBER", accs)
 
         # 400/500 で失敗した accession に対応する pub は PUBLICATION_NUMBER 検索にフォールバック
         bad_acc_set = set(bad_accs)
@@ -1464,10 +1476,7 @@ def _supplement_kr_registered_in_merged(merged_docs: list[dict], api_key: str) -
     # --- PUBLICATION_NUMBER ベースのフォールバック検索 ---
     if target_pubs_direct:
         target_pubs_direct = list(OrderedDict.fromkeys(target_pubs_direct))
-        pub_fallback_docs, _ = _search_docs_with_basic_in_fallback_tolerant(
-            "PUBLICATION_NUMBER", target_pubs_direct, _DWPI_FIELDS, api_key,
-            timeout=(10, 120),
-        )
+        pub_fallback_docs, _ = _safe_tolerant_search("PUBLICATION_NUMBER", target_pubs_direct)
 
         # pub_upper → list of records
         pub_fallback_map: dict[str, list[dict]] = {}
@@ -1510,10 +1519,7 @@ def _supplement_kr_registered_in_merged(merged_docs: list[dict], api_key: str) -
 
     if target_apps_by_pub:
         apps = list(OrderedDict.fromkeys(target_apps_by_pub.values()))
-        app_fallback_docs, _ = _search_docs_with_basic_in_fallback_tolerant(
-            "APPLICATION_NUMBER", apps, _DWPI_FIELDS, api_key,
-            timeout=(10, 120),
-        )
+        app_fallback_docs, _ = _safe_tolerant_search("APPLICATION_NUMBER", apps)
 
         # app_upper -> list of records
         app_fallback_map: dict[str, list[dict]] = {}
