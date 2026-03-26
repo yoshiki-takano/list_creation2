@@ -656,7 +656,7 @@ def _search_docs_with_basic_in_fallback_tolerant(
     split_size: int = 80,
     timeout=None,
 ) -> tuple[list[dict], list[str]]:
-    """BASIC IN検索で 400/500 が混ざる場合、問題値を隔離して処理継続する。"""
+    """BASIC IN検索で一部の値が失敗しても、問題値を隔離して処理継続する。"""
     cleaned = [str(v).strip() for v in values if str(v).strip()]
     if not cleaned:
         return [], []
@@ -672,8 +672,18 @@ def _search_docs_with_basic_in_fallback_tolerant(
             return
         except requests.HTTPError as e:
             status = getattr(e.response, "status_code", None)
-            if status not in (400, 500):
+            # 4xx/5xx のうち再試行後も失敗したチャンクは分割して隔離する。
+            # 特に 504 は一時的負荷やサイズ依存の失敗があるため、分割で救えるケースがある。
+            if status not in (400, 408, 429, 500, 502, 503, 504):
                 raise
+            if len(chunk) == 1:
+                bad_values.append(chunk[0])
+                return
+            mid = len(chunk) // 2
+            _fetch_chunk(chunk[:mid])
+            _fetch_chunk(chunk[mid:])
+        except requests.RequestException:
+            # HTTPステータスが取れない通信系失敗も、分割で継続を試みる。
             if len(chunk) == 1:
                 bad_values.append(chunk[0])
                 return
