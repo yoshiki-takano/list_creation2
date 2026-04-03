@@ -2348,6 +2348,7 @@ if "result_rows" in st.session_state:
     fmt_header = workbook.add_format({
         'font_name': 'Meiryo UI', 'font_size': 10, 'bold': True,
         'border': 1, 'valign': 'vcenter',
+        'bg_color': '#DFE1E2',
     })
     fmt_body = workbook.add_format({
         'font_name': 'Meiryo UI', 'font_size': 10,
