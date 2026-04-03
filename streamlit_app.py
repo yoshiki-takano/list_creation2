@@ -164,6 +164,9 @@ FIELD_ORDER_DISPLAY = [
     "五庁失効ファミリ",
     "その他ファミリ",
     "DSI index",
+    "請求項1",
+    "独立請求項",
+    "全請求項",
     "抄録",
     "DWPI抄録（新規性）",
     "DWPI抄録（優位性）",
@@ -191,11 +194,7 @@ OPTIONAL_FIELD_DEFAULTS = {
     "全請求項": False,
 }
 
-DISABLED_OPTIONAL_FIELDS = {
-    "請求項1",
-    "独立請求項",
-    "全請求項",
-}
+DISABLED_OPTIONAL_FIELDS: set[str] = set()
 
 OPTIONAL_CHECKBOX_LABELS = {
     "分類コード": "分類コード (CODE)",
@@ -239,7 +238,9 @@ INPUT_FIELD_CANDIDATES = {
     "DWPI抄録（優位性）": ["DWPI抄録（優位性）", "抄録 - DWPI 優位性","DWPI_ABSTRACT_ADVANTAGE"],
     "DWPI抄録（用途）": ["DWPI抄録（用途）", "抄録 - DWPI 用途","DWPI_ABSTRACT_USE"],
     "抄録": ["抄録 (英語)"],
-    "全請求項": ["請求項 (英語)"],
+    "請求項1": ["請求項1", "FIRST_CLAIM"],
+    "独立請求項": ["独立請求項", "INDEPENDENT_CLAIMS"],
+    "全請求項": ["全請求項", "請求項 (英語)", "CLAIMS"],
 }
 
 
@@ -1874,6 +1875,7 @@ def run_pipeline(
     api_key: str,
     include_dwpi_abstract: bool,
     include_author_abstract: bool,
+    include_claims: bool = False,
     family_countries: list[str] | None = None,
 ) -> list[dict]:
     """test-get-some-values.py の main() 相当処理"""
@@ -2064,13 +2066,12 @@ def run_pipeline(
             )
     progress.progress(40, text="Phase 3 完了")
 
-    # Phase 4 Claims（現UIでは未選択項目のためデフォルトでスキップ）
+    # Phase 4 Claims
     guids = list(OrderedDict.fromkeys(
         str(d.get("GUID", "")).strip()
         for d in merged_docs
         if str(d.get("GUID", "")).strip()
     ))
-    include_claims = False
     if include_claims and guids:
         progress.progress(45, text=f"Phase 4: クレーム取得中 ({len(guids)} 件)...")
         claims_map = fetch_claims_by_guid(guids, api_key)
@@ -2194,11 +2195,16 @@ if run_btn and pub_numbers and api_key_input:
                 for f in ["DWPI抄録（新規性）", "DWPI抄録（優位性）", "DWPI抄録（用途）"]
             )
             include_author_abstract = "抄録" in selected_fields
+            include_claims = any(
+                f in selected_fields
+                for f in ["請求項1", "独立請求項", "全請求項"]
+            )
             rows = run_pipeline(
                 pub_numbers,
                 api_key_input,
                 include_dwpi_abstract,
                 include_author_abstract,
+                include_claims=include_claims,
                 family_countries=selected_family_countries,
             )
 
@@ -2279,16 +2285,13 @@ if "result_rows" in st.session_state:
         "PDFリンク": 5,
         "タイトル": 36, "DWPIタイトル": 36, "抄録": 36,
         "DWPI抄録（新規性）": 36, "DWPI抄録（優位性）": 36, "DWPI抄録（用途）": 36,
+        "請求項1": 36, "独立請求項": 36, "全請求項": 36,
     }
     for base in ("五庁有効ファミリ", "五庁失効ファミリ", "その他ファミリ"):
         dynamic_name = family_output_labels_result.get(base, base)
         _col_widths[dynamic_name] = 30
 
-    # 表示（極端に長い請求項列のみプレビューから除外）
-    preview_cols = [
-        c for c in selected_fields_display
-        if c not in ("全請求項（英語）", "独立請求項（英語）")
-    ]
+    preview_cols = list(selected_fields_display)
 
     # column_config で全列を統一幅に設定
     col_config_dict = {}

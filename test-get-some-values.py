@@ -186,11 +186,27 @@ def _parse_fragment_as_root(xml_or_fragment: str) -> ET.Element:
     #     # どうしてもパースできない場合はタグを剥がして返す（最後の保険）
     #     return ET.fromstring(f"<root>{re.sub(r'<[^>]+>', '', frag)}</root>")
 
+# ★ 標準 xml.etree.ElementTree の findall は XPath の | (和集合) をサポートしないため、
+#   個別に findall を呼び出して結合するヘルパー。
+_CLAIM_XPATHS = (".//tsip:claimTsxm", ".//tsxm:claim-text", ".//tsxm:claim", ".//tsxm:clm")
+
+def _findall_claim_elements(root: ET.Element) -> list[ET.Element]:
+    """複数の XPath を個別に検索し、重複排除して返す。"""
+    seen_ids: set[int] = set()
+    out: list[ET.Element] = []
+    for xp in _CLAIM_XPATHS:
+        for el in root.findall(xp, NS):
+            eid = id(el)
+            if eid not in seen_ids:
+                seen_ids.add(eid)
+                out.append(el)
+    return out
+
 def _find_first_claim_element(root: ET.Element) -> ET.Element | None:
     """
     最初に見つかった請求項要素を返す。順序は tsip:claimTsxm → tsxm:claim-text → tsxm:claim → tsxm:clm
     """
-    for xp in (".//tsip:claimTsxm", ".//tsxm:claim-text", ".//tsxm:claim", ".//tsxm:clm"):
+    for xp in _CLAIM_XPATHS:
         el = root.find(xp, NS)
         if el is not None:
             return el
@@ -803,7 +819,7 @@ def extract_first_claim_texts_from_xml(xml_text_escaped: str) -> list[str]:
     root = _parse_fragment_as_root(xml_text_escaped or "")
     out: list[str] = []
     # tsip:claimTsxm / tsxm:claim-text / tsxm:claim / tsxm:clm を拾う
-    for el in root.findall(".//tsip:claimTsxm | .//tsxm:claim-text | .//tsxm:claim | .//tsxm:clm", NS):
+    for el in _findall_claim_elements(root):
         raw_num = (el.get("num")
                    or el.get("n")
                    or el.get(f"{{{NS['tsip']}}}no")
@@ -1024,12 +1040,11 @@ def pick_independent_claims_en(indep_raw) -> list[str]:
         s_tags = _safe_unescape_tags(s)
         if "<" in s_tags and "claim" in s_tags:
             root = _parse_fragment_as_root(s_tags)
-            # root = _parse_fragment_as_root(s)
             el = _find_first_claim_element(root)
-            # text = _cleanup_body("".join(el.itertext())) if el is not None else _cleanup_body(s)
             text = _cleanup_body("".join(el.itertext())) if el is not None else _cleanup_body(s_tags)
         else:
-            text = _cleanup_body(s)
+            # HTML タグ（<b>, <br> 等）を除去してプレーンテキストにする
+            text = _cleanup_body(re.sub(r"<[^>]+>", " ", s))
         if idx:
             text = _rm_duplicate_leading_number(text, idx)
             text = f"{idx}. {text}".strip()
@@ -1148,7 +1163,7 @@ def pick_all_claims_en(claims_container: dict, prefer: str = "orig") -> list[str
                 out.append(t)
             continue
         root = _parse_fragment_as_root(s_tags)
-        for el in root.findall(".//tsip:claimTsxm | .//tsxm:claim-text | .//tsxm:claim | .//tsxm:clm", NS):
+        for el in _findall_claim_elements(root):
             raw_num = (el.get("num")
                        or el.get("n")
                        or el.get(f"{{{NS['tsip']}}}no")
@@ -2625,9 +2640,9 @@ def build_output_rows(merged_docs: list[dict],
         }      
         
         # ★ OUTPUT_FIELDS は日本語列名なので、そのまま詰める（条件分岐は不要）
-        row["最初の請求項（英語）"]     = d.get("_FIRST_CLAIM", "")
-        row["独立請求項（英語）"]       = d.get("_INDEPENDENT_CLAIMS", "")
-        row["全請求項（英語）"]         = d.get("_CLAIMS", "")
+        row["請求項1"]     = d.get("_FIRST_CLAIM", "")
+        row["独立請求項"]       = d.get("_INDEPENDENT_CLAIMS", "")
+        row["全請求項"]         = d.get("_CLAIMS", "")
         row["抄録"] = d.get("_AUTHOR_ABSTRACT", "")
         row["DWPI抄録（新規性）"] = d.get("_ABST_NOVELTY", "")
         row["DWPI抄録（優位性）"] = d.get("_ABST_ADVANTAGE", "")
