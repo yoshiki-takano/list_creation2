@@ -13,6 +13,8 @@ import re
 import time
 import tempfile
 import importlib.util
+import zipfile
+import xml.etree.ElementTree as ET
 import requests
 import streamlit as st
 from streamlit import column_config
@@ -1705,6 +1707,88 @@ def _split_pipe_values(text: str) -> list[str]:
     return [x.strip() for x in str(text or "").split("|") if x.strip()]
 
 
+def _convert_twocell_to_onecell(xlsx_buf: io.BytesIO) -> io.BytesIO:
+    """xlsxwriter が生成する twoCellAnchor を oneCellAnchor に変換する。
+
+    twoCellAnchor は画像サイズを 2 つのセル座標間の距離で定義するため、
+    Excel がセルを描画する際のピクセル幅が xlsxwriter の想定と異なると
+    画像の縦横比が崩れる。oneCellAnchor は <xdr:ext cx cy/> で絶対サイズ
+    を指定するため、セルサイズに依存しない。
+    """
+    XDR = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
+    A   = "http://schemas.openxmlformats.org/drawingml/2006/main"
+
+    src = zipfile.ZipFile(xlsx_buf, "r")
+    drawing_names = [n for n in src.namelist() if n.startswith("xl/drawings/drawing") and n.endswith(".xml")]
+    if not drawing_names:
+        return xlsx_buf          # 描画なし – そのまま返す
+
+    out_buf = io.BytesIO()
+    with zipfile.ZipFile(out_buf, "w", zipfile.ZIP_DEFLATED) as dst:
+        for item in src.infolist():
+            data = src.read(item.filename)
+            if item.filename in drawing_names:
+                data = _patch_drawing_xml(data, XDR, A)
+            dst.writestr(item, data)
+    src.close()
+    out_buf.seek(0)
+    return out_buf
+
+
+def _patch_drawing_xml(raw: bytes, XDR: str, A: str) -> bytes:
+    """drawing XML 内の twoCellAnchor → oneCellAnchor 変換を行う。"""
+    ns = {"xdr": XDR, "a": A}
+    ET.register_namespace("xdr", XDR)
+    ET.register_namespace("a", A)
+    ET.register_namespace("r", "http://schemas.openxmlformats.org/officeDocument/2006/relationships")
+
+    root = ET.fromstring(raw)
+    changed = False
+
+    for tca in root.findall("xdr:twoCellAnchor", ns):
+        # <a:ext cx="..." cy="..."> から絶対サイズを取得
+        a_ext = tca.find(".//a:ext", ns)
+        if a_ext is None:
+            continue
+        cx = a_ext.attrib.get("cx")
+        cy = a_ext.attrib.get("cy")
+        if not cx or not cy:
+            continue
+
+        # <xdr:from> を保持
+        xdr_from = tca.find("xdr:from", ns)
+        if xdr_from is None:
+            continue
+
+        # <xdr:to> を削除
+        xdr_to = tca.find("xdr:to", ns)
+        if xdr_to is not None:
+            tca.remove(xdr_to)
+
+        # <xdr:ext cx="..." cy="..."/> を <xdr:from> の直後に挿入
+        xdr_ext = ET.SubElement(tca, f"{{{XDR}}}ext")
+        xdr_ext.set("cx", cx)
+        xdr_ext.set("cy", cy)
+        # xdr:ext は from の直後に来る必要がある
+        children = list(tca)
+        tca.remove(xdr_ext)
+        from_idx = children.index(xdr_from)
+        tca.insert(from_idx + 1, xdr_ext)
+
+        # タグ名を変更: twoCellAnchor → oneCellAnchor
+        tca.tag = f"{{{XDR}}}oneCellAnchor"
+        # editAs 属性を削除（oneCellAnchor には不要）
+        if "editAs" in tca.attrib:
+            del tca.attrib["editAs"]
+
+        changed = True
+
+    if not changed:
+        return raw
+
+    return ET.tostring(root, xml_declaration=True, encoding="UTF-8")
+
+
 def _fetch_guid_map_by_publication_numbers(pub_numbers: list[str], api_key: str) -> dict[str, str]:
     pubs = list(OrderedDict.fromkeys(
         str(p).strip().upper()
@@ -2168,7 +2252,7 @@ if "result_rows" in st.session_state:
 
     st.header("4. 結果")
 
-    dated_base_name = f"{time.strftime('%Y%m%d')}_特許データファイル"
+    dated_base_name = f"{time.strftime('%Y%m%d_%H%M%S')}_特許データファイル"
 
     df_out = pd.DataFrame(rows)
     for col in selected_fields:
@@ -2250,6 +2334,14 @@ if "result_rows" in st.session_state:
     cover_ws.write('B14', '特許データファイル', fmt_list_title)
     cover_ws.write('B17', time.strftime('%Y/%m/%d'), fmt_cover_base)
     cover_ws.write('B18', 'クラリベイト・アナリティクス・ジャパン株式会社', fmt_cover_base)
+    logo_path = os.path.join(_here, "Clarivate-Logo-RGB_Horizontal-composition_Color7.png")
+    if os.path.isfile(logo_path):
+        cover_ws.insert_image('B20', logo_path, {
+            # セルサイズの影響を受けず、画像ファイルを無加工の等倍で配置する。
+            'object_position': 3,
+            'x_scale': 1.0,
+            'y_scale': 1.0,
+        })
 
     worksheet = workbook.add_worksheet("List")
 
@@ -2335,6 +2427,7 @@ if "result_rows" in st.session_state:
 
     workbook.close()
     xlsx_buf.seek(0)
+    xlsx_buf = _convert_twocell_to_onecell(xlsx_buf)
     st.download_button(
         label="⬇️ Excel ダウンロード",
         data=xlsx_buf.getvalue(),
