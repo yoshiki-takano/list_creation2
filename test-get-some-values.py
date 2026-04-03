@@ -2376,7 +2376,11 @@ def _clean_pubnum(pn: str) -> str:
     """公開番号の末尾に付いている '_' を除去し、前後空白もトリム"""
     return re.sub(r'_+$', '', str(pn).strip())
 
-def build_acc_to_dwpi_family_map(accessions: list[str], api_key: str) -> dict[str, dict]:
+def build_acc_to_dwpi_family_map(
+    accessions: list[str],
+    api_key: str,
+    family_countries: list[str] | None = None,
+) -> dict[str, dict]:
     needed = ["DWPI_ACCESSION_NUMBER", "DWPI_PUBLICATION_NUMBER", "PUBLICATION_DATE", "DEAD_ALIVE_STATUS"]
     printp(f"Start DWPI family fetch: {len(accessions)} accessions")
     docs, bad_accessions = fetch_by_in_tolerant("DWPI_ACCESSION_NUMBER", accessions, needed, api_key)
@@ -2397,7 +2401,8 @@ def build_acc_to_dwpi_family_map(accessions: list[str], api_key: str) -> dict[st
         if VERBOSE and (idx % 1000 == 0):
             printp(f"  parsed {idx} docs... unique acc so far={len(tmp)}")
 
-    five = {"JP", "US", "EP", "CN", "KR"}
+    selected = [str(c).strip().upper() for c in (family_countries or ["JP", "US", "EP", "CN", "KR"]) if str(c).strip()]
+    five = set(OrderedDict.fromkeys(selected))
     fam_map: dict[str, dict] = {}
 
     for j, (acc, arr) in enumerate(tmp.items(), 1):

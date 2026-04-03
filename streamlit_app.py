@@ -99,6 +99,11 @@ PHASE1_DOC_FIELDS = [
 # Clarivate 検索に投げる PUBLICATION_NUMBER の簡易バリデーション
 _PUBNUM_RE = re.compile(r"^[A-Z]{2}[0-9A-Z]+$")
 
+DEFAULT_FAMILY_COUNTRIES = ["JP", "US", "EP", "CN", "KR"]
+FAMILY_COUNTRY_OPTIONS = [
+    "JP", "US", "EP", "CN", "KR", "WO", "DE", "FR", "GB", "CA", "AU", "TW", "IN", "BR",
+]
+
 DISPLAY_TO_OUTPUT_FIELD = {
     "DWPIファミリーメンバー": "DWPIファミリ",
     "五庁有効ファミリー": "五庁有効ファミリ",
@@ -237,6 +242,29 @@ INPUT_FIELD_CANDIDATES = {
 
 def _to_output_field(display_name: str) -> str:
     return DISPLAY_TO_OUTPUT_FIELD.get(display_name, display_name)
+
+
+def _normalize_family_countries(countries: list[str]) -> list[str]:
+    cleaned = [str(c).strip().upper() for c in countries if str(c).strip()]
+    return list(OrderedDict.fromkeys(cleaned))
+
+
+def _build_family_output_labels(selected_countries: list[str]) -> dict[str, str]:
+    selected = _normalize_family_countries(selected_countries)
+    default = DEFAULT_FAMILY_COUNTRIES
+    if selected == default:
+        return {
+            "五庁有効ファミリ": "五庁有効ファミリ",
+            "五庁失効ファミリ": "五庁失効ファミリ",
+            "その他ファミリ": "その他ファミリ",
+        }
+
+    selected_label = ", ".join(selected)
+    return {
+        "五庁有効ファミリ": f"{selected_label}有効ファミリ",
+        "五庁失効ファミリ": f"{selected_label}失効ファミリ",
+        "その他ファミリ": "その他ファミリ",
+    }
 
 
 def _is_api_fetched_field(display_name: str) -> bool:
@@ -1114,6 +1142,19 @@ api_key_input = st.sidebar.text_input(
     help=f"環境変数 {API_KEY_ENV} の値が自動入力されます",
 )
 
+selected_family_countries = st.sidebar.multiselect(
+    "有効/失効ファミリ対象国",
+    options=FAMILY_COUNTRY_OPTIONS,
+    default=DEFAULT_FAMILY_COUNTRIES,
+    help="デフォルトは五庁 (JP, US, EP, CN, KR)。選択した国で有効/失効ファミリを分類します。",
+)
+selected_family_countries = _normalize_family_countries(selected_family_countries)
+if not selected_family_countries:
+    st.sidebar.warning("対象国が未選択のため、デフォルト五庁を使用します。")
+    selected_family_countries = DEFAULT_FAMILY_COUNTRIES.copy()
+
+family_output_labels = _build_family_output_labels(selected_family_countries)
+
 
 # ================================================================
 # ② ファイルアップロード
@@ -1215,7 +1256,13 @@ if uploaded is not None:
 st.header("2. 取得項目設定")
 
 required_fields = [_to_output_field(x) for x in REQUIRED_FIELDS_DISPLAY]
-required_display_labels = [_ui_label_with_marker(x) for x in REQUIRED_FIELDS_DISPLAY]
+required_display_labels = [
+    _ui_label_with_marker(
+        _to_output_field(x),
+        family_output_labels.get(_to_output_field(x), x),
+    )
+    for x in REQUIRED_FIELDS_DISPLAY
+]
 
 st.caption("必須項目")
 st.write(" / ".join(required_display_labels))
@@ -1281,9 +1328,6 @@ elif not pub_numbers:
 # ================================================================
 # KR 登録特有の補完処理
 # ================================================================
-_KR_FIVE_OFFICES = {"JP", "US", "EP", "CN", "KR"}
-
-
 def _is_kr_registered(pub: str) -> bool:
     """KR 登録公報（末尾が B + 数字）かを判定する。"""
     return bool(pub) and pub.startswith("KR") and bool(re.search(r"B\d+$", pub))
@@ -1539,7 +1583,10 @@ def _supplement_kr_registered_in_merged(merged_docs: list[dict], api_key: str) -
             _apply_supplement_records(d, pub, records)
 
 
-def _supplement_kr_registered_in_rows(rows: list[dict]) -> None:
+def _supplement_kr_registered_in_rows(
+    rows: list[dict],
+    family_countries: list[str] | None = None,
+) -> None:
     """KR 登録公報の出力行に登録番号・ファミリ情報を補完する。
 
     - 登録番号: 空なら公報番号を代入
@@ -1547,6 +1594,7 @@ def _supplement_kr_registered_in_rows(rows: list[dict]) -> None:
     - ステータスに基づき五庁有効/五庁失効ファミリにも追加
     """
     SEP = " | "
+    family_country_set = set(_normalize_family_countries(family_countries or DEFAULT_FAMILY_COUNTRIES))
     for row in rows:
         pub = str(row.get("公報番号", "") or "").strip()
         if not _is_kr_registered(pub):
@@ -1565,7 +1613,7 @@ def _supplement_kr_registered_in_rows(rows: list[dict]) -> None:
         # ステータスに基づき五庁有効/五庁失効ファミリに追加
         status = str(row.get("ステータス", "") or "").strip()
         country = pub[:2].upper()
-        if country in _KR_FIVE_OFFICES:
+        if country in family_country_set:
             if status == "有効":
                 five_col = "五庁有効ファミリ"
             elif status == "失効":
@@ -1655,8 +1703,14 @@ def _supplement_dsi_for_rows(rows: list[dict], api_key: str) -> None:
 # ================================================================
 # ⑤ 処理実行
 # ================================================================
-def run_pipeline(pub_numbers: list[str], api_key: str, include_dwpi_abstract: bool) -> list[dict]:
+def run_pipeline(
+    pub_numbers: list[str],
+    api_key: str,
+    include_dwpi_abstract: bool,
+    family_countries: list[str] | None = None,
+) -> list[dict]:
     """test-get-some-values.py の main() 相当処理"""
+    normalized_family_countries = _normalize_family_countries(family_countries or DEFAULT_FAMILY_COUNTRIES)
     progress = st.progress(0, text="Phase 1: 公報番号で検索中...")
 
     # Phase 1
@@ -1931,7 +1985,11 @@ def run_pipeline(pub_numbers: list[str], api_key: str, include_dwpi_abstract: bo
         for d in merged_docs
         if str(d.get("DWPI_ACCESSION_NUMBER", "")).strip()
     ))
-    fam_map = build_acc_to_dwpi_family_map(acc_list, api_key)
+    fam_map = build_acc_to_dwpi_family_map(
+        acc_list,
+        api_key,
+        family_countries=normalized_family_countries,
+    )
     progress.progress(97, text="Phase 10 完了")
 
     # Phase 10.5: KR 登録補完（公開日・出願日・出願人・発明者・特許分類）
@@ -1944,7 +2002,7 @@ def run_pipeline(pub_numbers: list[str], api_key: str, include_dwpi_abstract: bo
 
     # Phase 11 Build output rows
     rows = build_output_rows(merged_docs, app_map, fam_map)
-    _supplement_kr_registered_in_rows(rows)
+    _supplement_kr_registered_in_rows(rows, family_countries=normalized_family_countries)
     rows = _dedupe_rows_by_pubnum(rows)
     rows = _append_missing_input_pub_rows(rows, pub_numbers)
     rows = _reorder_rows_by_input_pubnums(rows, pub_numbers)
@@ -1959,7 +2017,12 @@ if run_btn and pub_numbers and api_key_input:
                 f in selected_fields
                 for f in ["DWPI抄録（新規性）", "DWPI抄録（優位性）", "DWPI抄録（用途）"]
             )
-            rows = run_pipeline(pub_numbers, api_key_input, include_dwpi_abstract)
+            rows = run_pipeline(
+                pub_numbers,
+                api_key_input,
+                include_dwpi_abstract,
+                family_countries=selected_family_countries,
+            )
 
         input_df = st.session_state.get("source_df")
         input_pub_col = st.session_state.get("target_col")
@@ -1979,6 +2042,7 @@ if run_btn and pub_numbers and api_key_input:
 
         st.session_state["result_rows"] = rows
         st.session_state["selected_fields"] = selected_fields
+        st.session_state["family_output_labels"] = family_output_labels
         st.success(f"✅ 処理完了: {len(rows)} 行")
 
     except Exception as e:
@@ -1992,6 +2056,16 @@ if run_btn and pub_numbers and api_key_input:
 if "result_rows" in st.session_state:
     rows = st.session_state["result_rows"]
     selected_fields = st.session_state.get("selected_fields", OUTPUT_FIELDS)
+    family_output_labels_result = st.session_state.get(
+        "family_output_labels",
+        _build_family_output_labels(DEFAULT_FAMILY_COUNTRIES),
+    )
+    if not isinstance(family_output_labels_result, dict):
+        family_output_labels_result = _build_family_output_labels(DEFAULT_FAMILY_COUNTRIES)
+    selected_fields_display = [
+        family_output_labels_result.get(col, col)
+        for col in selected_fields
+    ]
     input_pub_link_map = st.session_state.get("input_pub_link_map", {})
     if not isinstance(input_pub_link_map, dict):
         input_pub_link_map = {}
@@ -2005,6 +2079,12 @@ if "result_rows" in st.session_state:
         if col not in df_out.columns:
             df_out[col] = ""
     df_out = df_out[selected_fields]
+    df_out = df_out.rename(columns={
+        src: dst
+        for src, dst in family_output_labels_result.items()
+        if src in df_out.columns and src != dst
+    })
+    df_out = df_out[selected_fields_display]
 
     # 列幅定義（画面表示・Excel出力で共用）
     _col_widths = {
@@ -2020,10 +2100,13 @@ if "result_rows" in st.session_state:
         "タイトル": 36, "DWPIタイトル": 36,
         "DWPI抄録（新規性）": 36, "DWPI抄録（優位性）": 36, "DWPI抄録（用途）": 36,
     }
+    for base in ("五庁有効ファミリ", "五庁失効ファミリ", "その他ファミリ"):
+        dynamic_name = family_output_labels_result.get(base, base)
+        _col_widths[dynamic_name] = 30
 
     # 表示（改行を含む列は省略表示のため先頭200文字に絞る）
     preview_cols = [
-        c for c in selected_fields
+        c for c in selected_fields_display
         if c not in ("全請求項（英語）", "独立請求項（英語）")
     ]
 
