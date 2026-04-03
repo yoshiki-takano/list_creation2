@@ -1565,6 +1565,116 @@ def fetch_abstracts_by_guid(guids: list[str], api_key: str) -> dict[str, dict]:
     return out
 
 
+def _collect_strings(node) -> list[str]:
+    out: list[str] = []
+    if node is None:
+        return out
+    if isinstance(node, str):
+        s = node.strip()
+        return [s] if s else []
+    if isinstance(node, dict):
+        for v in node.values():
+            out.extend(_collect_strings(v))
+        return out
+    if isinstance(node, (list, tuple, set)):
+        for x in node:
+            out.extend(_collect_strings(x))
+        return out
+    s = str(node).strip()
+    return [s] if s else []
+
+
+def _strip_xmlish_text(s: str) -> str:
+    t = html.unescape(str(s or ""))
+    t = re.sub(r"<[^>]+>", " ", t)
+    t = re.sub(r"\s+", " ", t).strip()
+    return t
+
+
+def _extract_author_abstract_text(author_abstracts) -> str:
+    if not isinstance(author_abstracts, dict):
+        vals = [_strip_xmlish_text(x) for x in _collect_strings(author_abstracts)]
+        vals = [v for v in vals if v]
+        return " | ".join(list(OrderedDict.fromkeys(vals)))
+
+    preferred: list[str] = []
+    for key in ("mat", "docdb", "orig", "native"):
+        node = author_abstracts.get(key)
+        if isinstance(node, dict):
+            en_text = node.get("en")
+            if en_text:
+                preferred.extend(_collect_strings(en_text))
+                break
+
+    if not preferred:
+        preferred = _collect_strings(author_abstracts)
+
+    cleaned = [_strip_xmlish_text(x) for x in preferred]
+    cleaned = [c for c in cleaned if c]
+    return " | ".join(list(OrderedDict.fromkeys(cleaned)))
+
+
+def fetch_author_abstracts_by_guid(guids: list[str], api_key: str) -> dict[str, str]:
+    """
+    Clarivate Patents Document API（/patents/document/json/）で、
+    GUID をキーに AUTHOR_ABSTRACTS を取得して表示用文字列へ整形する。
+    戻り値: { GUID: "...abstract text..." }
+    """
+    guids = [str(g).strip() for g in guids if str(g).strip()]
+    if not guids:
+        return {}
+    hdr = _headers(api_key) | {"Accept": "application/json"}
+    out: dict[str, str] = {}
+    with requests.Session() as s:
+        total = len(guids)
+        for i in range(0, total, DOC_BATCH_SIZE):
+            chunk = guids[i:i+DOC_BATCH_SIZE]
+            bidx = i // DOC_BATCH_SIZE + 1
+            bt = (total + DOC_BATCH_SIZE - 1) // DOC_BATCH_SIZE
+            payload = {
+                "GUIDS": chunk,
+                "FIELDS": ["GUID", "AUTHOR_ABSTRACTS"],
+            }
+            attempts, delay = 3, 1.0
+            for a in range(1, attempts + 1):
+                try:
+                    printp(f"POST DOC author abstract batch {bidx}/{bt} try {a}/{attempts} (size={len(chunk)})")
+                    r = s.post(DOC_API_URL, headers=hdr, json=payload, timeout=TIMEOUT)
+                    r.raise_for_status()
+                    try:
+                        j = r.json()
+                    except ValueError as e:
+                        raise RuntimeError(f"DOC author abstract: JSON decode failed status={r.status_code} body={r.text[:300]}") from e
+                    res = j.get("results", {}) or {}
+                    if not isinstance(res, dict):
+                        printp(f"[WARN] DOC author abstract: unexpected results type={type(res)}, treating as empty")
+                        res = {}
+                    for guid_key, rec in res.items():
+                        aa = (rec or {}).get("AUTHOR_ABSTRACTS")
+                        out[guid_key] = _extract_author_abstract_text(aa)
+                    printp(f"OK  DOC author abstract batch {bidx}/{bt}: got {len(res)} records (cum={len(out)})")
+                    break
+                except requests.HTTPError as e:
+                    status = getattr(e.response, "status_code", None)
+                    retriable = status in (408, 429, 500, 502, 503, 504)
+                    printp(f"NG  DOC author abstract batch {bidx}/{bt} HTTP {status or ''}: {e}")
+                    if not retriable or a == attempts:
+                        raise
+                    if status == 429:
+                        ra = (getattr(e.response, "headers", None) or {}).get("Retry-After")
+                        wait = float(ra) if ra and str(ra).replace(".", "", 1).isdigit() else delay
+                        time.sleep(wait)
+                        delay *= 2
+                    else:
+                        time.sleep(delay); delay *= 2
+                except requests.RequestException as e:
+                    printp(f"NG  DOC author abstract batch {bidx}/{bt} req error: {e}")
+                    if a == attempts:
+                        raise
+                    time.sleep(delay); delay *= 2
+    return out
+
+
 def _to_text_list(value) -> list[str]:
     if value is None:
         return []
@@ -2518,6 +2628,7 @@ def build_output_rows(merged_docs: list[dict],
         row["最初の請求項（英語）"]     = d.get("_FIRST_CLAIM", "")
         row["独立請求項（英語）"]       = d.get("_INDEPENDENT_CLAIMS", "")
         row["全請求項（英語）"]         = d.get("_CLAIMS", "")
+        row["抄録"] = d.get("_AUTHOR_ABSTRACT", "")
         row["DWPI抄録（新規性）"] = d.get("_ABST_NOVELTY", "")
         row["DWPI抄録（優位性）"] = d.get("_ABST_ADVANTAGE", "")
         row["DWPI抄録（用途）"]   = d.get("_ABST_USE", "")

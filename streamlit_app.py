@@ -46,6 +46,7 @@ aggregate_docs = _mod.aggregate_docs
 merge_heavy_fields = _mod.merge_heavy_fields
 fetch_claims_by_guid = _mod.fetch_claims_by_guid
 fetch_abstracts_by_guid = _mod.fetch_abstracts_by_guid
+fetch_author_abstracts_by_guid = _mod.fetch_author_abstracts_by_guid
 fetch_priorities_by_guid = _mod.fetch_priorities_by_guid
 build_appnum_to_pub_map = _mod.build_appnum_to_pub_map
 build_acc_to_dwpi_family_map = _mod.build_acc_to_dwpi_family_map
@@ -161,6 +162,7 @@ FIELD_ORDER_DISPLAY = [
     "五庁失効ファミリ",
     "その他ファミリ",
     "DSI index",
+    "抄録",
     "DWPI抄録（新規性）",
     "DWPI抄録（優位性）",
     "DWPI抄録（用途）",
@@ -188,7 +190,6 @@ OPTIONAL_FIELD_DEFAULTS = {
 }
 
 DISABLED_OPTIONAL_FIELDS = {
-    "抄録",
     "請求項1",
     "独立請求項",
     "全請求項",
@@ -1700,6 +1701,87 @@ def _supplement_dsi_for_rows(rows: list[dict], api_key: str) -> None:
             rows[idx]["DSI index"] = dsi
 
 
+def _split_pipe_values(text: str) -> list[str]:
+    return [x.strip() for x in str(text or "").split("|") if x.strip()]
+
+
+def _fetch_guid_map_by_publication_numbers(pub_numbers: list[str], api_key: str) -> dict[str, str]:
+    pubs = list(OrderedDict.fromkeys(
+        str(p).strip().upper()
+        for p in pub_numbers
+        if str(p).strip()
+    ))
+    if not pubs:
+        return {}
+
+    docs, bad_pubs = _search_docs_with_basic_in_fallback_tolerant(
+        "PUBLICATION_NUMBER",
+        pubs,
+        ["PUBLICATION_NUMBER", "GUID"],
+        api_key,
+        timeout=(10, 120),
+    )
+    if bad_pubs:
+        st.warning(
+            f"Phase 11: 公開番号GUID補完検索で 400 要因の値を {len(bad_pubs)} 件スキップしました。"
+        )
+
+    out: dict[str, str] = {}
+    for d in docs:
+        pub = str(d.get("PUBLICATION_NUMBER", "") or "").strip().upper()
+        guid = str(d.get("GUID", "") or "").strip()
+        if pub and guid and pub not in out:
+            out[pub] = guid
+    return out
+
+
+def _supplement_jp_registered_author_abstracts(rows: list[dict], api_key: str) -> None:
+    """JP登録行の抄録を、公開番号のGUID経由で取得した抄録で上書きする。"""
+    candidate_pubnums: list[str] = []
+    target_rows: list[tuple[int, list[str]]] = []
+
+    for idx, row in enumerate(rows):
+        country = str(row.get("国コード", "") or "").strip().upper()
+        if country != "JP":
+            continue
+
+        current_pub = str(row.get("公報番号", "") or "").strip().upper()
+        registered_pub = str(row.get("登録番号", "") or "").strip().upper()
+        publication_numbers = [p.upper() for p in _split_pipe_values(row.get("公開番号", ""))]
+        if not publication_numbers:
+            continue
+
+        is_registered_row = bool(registered_pub) or current_pub not in publication_numbers
+        if not is_registered_row:
+            continue
+
+        target_rows.append((idx, publication_numbers))
+        candidate_pubnums.extend(publication_numbers)
+
+    candidate_pubnums = list(OrderedDict.fromkeys(candidate_pubnums))
+    if not candidate_pubnums:
+        return
+
+    guid_map = _fetch_guid_map_by_publication_numbers(candidate_pubnums, api_key)
+    target_guids = list(OrderedDict.fromkeys(
+        guid_map.get(pub, "")
+        for pub in candidate_pubnums
+        if guid_map.get(pub, "")
+    ))
+    if not target_guids:
+        return
+
+    author_abstract_map = fetch_author_abstracts_by_guid(target_guids, api_key)
+
+    for idx, publication_numbers in target_rows:
+        for pub in publication_numbers:
+            guid = guid_map.get(pub, "")
+            abstract_text = str(author_abstract_map.get(guid, "") or "").strip()
+            if abstract_text:
+                rows[idx]["抄録"] = abstract_text
+                break
+
+
 # ================================================================
 # ⑤ 処理実行
 # ================================================================
@@ -1707,6 +1789,7 @@ def run_pipeline(
     pub_numbers: list[str],
     api_key: str,
     include_dwpi_abstract: bool,
+    include_author_abstract: bool,
     family_countries: list[str] | None = None,
 ) -> list[dict]:
     """test-get-some-values.py の main() 相当処理"""
@@ -1918,8 +2001,17 @@ def run_pipeline(
         progress.progress(65, text="Phase 4 スキップ")
 
     # Phase 5 Abstracts
+    if include_author_abstract and guids:
+        progress.progress(66, text="Phase 5: 抄録取得中...")
+        author_abstract_map = fetch_author_abstracts_by_guid(guids, api_key)
+        for d in merged_docs:
+            g = str(d.get("GUID", "")).strip()
+            if not g:
+                continue
+            d["_AUTHOR_ABSTRACT"] = author_abstract_map.get(g, "")
+
     if include_dwpi_abstract and guids:
-        progress.progress(66, text="Phase 5: DWPI 抄録取得中...")
+        progress.progress(70, text="Phase 5: DWPI 抄録取得中...")
         abstract_map = fetch_abstracts_by_guid(guids, api_key)
         for d in merged_docs:
             g = str(d.get("GUID", "")).strip()
@@ -1928,7 +2020,7 @@ def run_pipeline(
                 d["_ABST_NOVELTY"]   = rec.get("NOVELTY", "")
                 d["_ABST_ADVANTAGE"] = rec.get("ADVANTAGE", "")
                 d["_ABST_USE"]       = rec.get("USE", "")
-    else:
+    elif not include_author_abstract:
         progress.progress(75, text="Phase 5 スキップ")
 
     # Phase 6 Priorities
@@ -2017,10 +2109,12 @@ if run_btn and pub_numbers and api_key_input:
                 f in selected_fields
                 for f in ["DWPI抄録（新規性）", "DWPI抄録（優位性）", "DWPI抄録（用途）"]
             )
+            include_author_abstract = "抄録" in selected_fields
             rows = run_pipeline(
                 pub_numbers,
                 api_key_input,
                 include_dwpi_abstract,
+                include_author_abstract,
                 family_countries=selected_family_countries,
             )
 
@@ -2039,6 +2133,8 @@ if run_btn and pub_numbers and api_key_input:
 
         # 最終安全網: 出力行で DSI index が空のものを再補完
         _supplement_dsi_for_rows(rows, api_key_input)
+        if include_author_abstract:
+            _supplement_jp_registered_author_abstracts(rows, api_key_input)
 
         st.session_state["result_rows"] = rows
         st.session_state["selected_fields"] = selected_fields
@@ -2097,14 +2193,14 @@ if "result_rows" in st.session_state:
         "五庁有効ファミリ": 30, "五庁失効ファミリ": 30, "その他ファミリ": 30,
         "DWPIファミリ": 30, "発明者": 20,
         "PDFリンク": 5,
-        "タイトル": 36, "DWPIタイトル": 36,
+        "タイトル": 36, "DWPIタイトル": 36, "抄録": 36,
         "DWPI抄録（新規性）": 36, "DWPI抄録（優位性）": 36, "DWPI抄録（用途）": 36,
     }
     for base in ("五庁有効ファミリ", "五庁失効ファミリ", "その他ファミリ"):
         dynamic_name = family_output_labels_result.get(base, base)
         _col_widths[dynamic_name] = 30
 
-    # 表示（改行を含む列は省略表示のため先頭200文字に絞る）
+    # 表示（極端に長い請求項列のみプレビューから除外）
     preview_cols = [
         c for c in selected_fields_display
         if c not in ("全請求項（英語）", "独立請求項（英語）")
