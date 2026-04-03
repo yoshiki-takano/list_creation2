@@ -80,12 +80,19 @@ def debug_shape(x, label: str = "", max_keys: int = 20, max_preview: int = 160):
 # クリーニング系ユーティリティ（既にあればそのまま/なければ以下を採用）
 # ─────────────────────────────────────────────────────────────────────────────
 def _cleanup_body(s: str) -> str:
-    """最小限のホワイトスペース正規化。既存実装があればそちらを優先。"""
+    """HTML実体参照のデコード（二重エスケープ対応）+ ホワイトスペース正規化。"""
     if s is None:
         return ""
     t = str(s)
+    # 壊れた数値文字参照の補修（"& #10;" → "&#10;" 等）
+    t = re.sub(r"&\s+#", "&#", t)
+    # HTML 実体参照のデコード（&amp; → &, &lt; → <, &gt; → >, &#10; → LF 等）
+    t = html.unescape(t)
+    # 二重エスケープ対応: &amp;#13; → &#13; → CR
+    t = re.sub(r"&\s+#", "&#", t)
+    t = html.unescape(t)
     # 改行→空白、余分な空白の縮約
-    t = re.sub(r"\s*\n\s*", " ", t)
+    t = re.sub(r"\s*[\r\n]+\s*", " ", t)
     t = re.sub(r"\s{2,}", " ", t)
     return t.strip()
 
@@ -151,23 +158,32 @@ def _rm_duplicate_leading_number(text: str, num: str) -> str:
 
 def _parse_fragment_as_root(xml_or_fragment: str) -> ET.Element:
     """
-    1) タグ専用アンエスケープで < と > のみ復元（& はそのまま）
-    2) XML NG の制御文字を除去
-    3) <root> でラップして fromstring
-    4) 失敗時はタグを剥がしてテキストのみを xml_escape して包み直す
+    XML 断片を <root> に包んでパースする。
+    1) まず生のままパースを試みる（&lt; 等のエンティティを正しく保持）
+    2) 失敗したら &lt;/&gt; をアンエスケープして再試行（二重エンコード対応）
+    3) それでも失敗したらタグを剥がしてテキスト化
     """
-    frag = _safe_unescape_tags(xml_or_fragment or "")
-    wrapped = (
-        f"<root xmlns:tsip='{NS['tsip']}' xmlns:tsxm='{NS['tsxm']}' "
-        f"xmlns='{NS['tsxm']}'>{frag}</root>"
+    raw = xml_or_fragment or ""
+    # XML NG の制御文字を除去
+    raw = re.sub(r"[\x00-\x08\x0B\x0C\x0E-\x1F]", " ", raw)
+    ns_decl = (
+        f"xmlns:tsip='{NS['tsip']}' xmlns:tsxm='{NS['tsxm']}' "
+        f"xmlns='{NS['tsxm']}'"
     )
+    # Try 1: 生のままパース（正規 XML — &lt; は XML パーサがテキストに復元）
     try:
-        return ET.fromstring(wrapped)
+        return ET.fromstring(f"<root {ns_decl}>{raw}</root>")
     except ET.ParseError:
-        # タグを削除してテキスト化 → XMLエスケープ → 実タグ <root> で包む
+        pass
+    # Try 2: &lt;/&gt; をアンエスケープ（二重エスケープされた XML 用）
+    frag = raw.replace("&lt;", "<").replace("&gt;", ">")
+    try:
+        return ET.fromstring(f"<root {ns_decl}>{frag}</root>")
+    except ET.ParseError:
+        # Last resort: タグを削除してテキスト化
         text_only = re.sub(r"<[^>]+>", " ", frag)
         text_only = _cleanup_body(text_only)
-        safe = xml_escape(text_only)  # &,<,> をエスケープ
+        safe = xml_escape(text_only)
         return ET.fromstring(f"<root>{safe}</root>")
 
     # """
@@ -1033,15 +1049,13 @@ def pick_independent_claims_en(indep_raw) -> list[str]:
             continue
         idx = _norm_number(str(x.get("INDEX", "")).strip())
         raw = (x.get("XML") or x.get("TEXT") or x.get("CLAIM") or x.get("CLAIM_TEXT") or "")
-        # s = html.unescape(str(raw)).strip()
-        # # XML 断片か？
-        # if "<" in s and "claim" in s:
         s = str(raw).strip()
-        s_tags = _safe_unescape_tags(s)
-        if "<" in s_tags and "claim" in s_tags:
-            root = _parse_fragment_as_root(s_tags)
+        # XML 断片か（実タグ or 二重エスケープ）
+        has_xml = ("claim" in s.lower()) and ("<" in s or "&lt;" in s)
+        if has_xml:
+            root = _parse_fragment_as_root(s)
             el = _find_first_claim_element(root)
-            text = _cleanup_body("".join(el.itertext())) if el is not None else _cleanup_body(s_tags)
+            text = _cleanup_body("".join(el.itertext())) if el is not None else _cleanup_body(re.sub(r"<[^>]+>", " ", s))
         else:
             # HTML タグ（<b>, <br> 等）を除去してプレーンテキストにする
             text = _cleanup_body(re.sub(r"<[^>]+>", " ", s))
@@ -1146,14 +1160,12 @@ def pick_all_claims_en(claims_container: dict, prefer: str = "orig") -> list[str
     arr = src.get("en") or src.get("EN") or []
     out: list[str] = []
     for item in arr:
-        # s = html.unescape(str(item)).strip()
-        # if "<" not in s or "claim" not in s:
         s = str(item).strip()
-        s_tags = _safe_unescape_tags(s)
-        if "<" not in s_tags or "claim" not in s_tags:
+        # XML 断片か（実タグ or 二重エスケープ）
+        has_xml = ("claim" in s.lower()) and ("<" in s or "&lt;" in s)
+        if not has_xml:
             # プレーン救済（まれ）
-            # t = _cleanup_body(s)
-            t = _cleanup_body(html.unescape(s))
+            t = _cleanup_body(s)
             m = re.match(r"^\s*(\d{1,4})\s*[.)．,，]\s*(.*)$", t)
             if m:
                 num = _norm_number(m.group(1))
@@ -1162,7 +1174,7 @@ def pick_all_claims_en(claims_container: dict, prefer: str = "orig") -> list[str
             elif t:
                 out.append(t)
             continue
-        root = _parse_fragment_as_root(s_tags)
+        root = _parse_fragment_as_root(s)
         for el in _findall_claim_elements(root):
             raw_num = (el.get("num")
                        or el.get("n")
