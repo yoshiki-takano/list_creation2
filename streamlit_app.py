@@ -2252,7 +2252,7 @@ if "result_rows" in st.session_state:
 
     st.header("4. 結果")
 
-    dated_base_name = f"{time.strftime('%Y%m%d_%H%M%S')}_特許データファイル"
+    dated_base_name = f"{time.strftime('%Y%m%d')}_特許データファイル"
 
     df_out = pd.DataFrame(rows)
     for col in selected_fields:
