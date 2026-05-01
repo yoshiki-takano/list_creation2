@@ -1259,17 +1259,24 @@ if uploaded is not None:
 # ================================================================
 st.header("2. 取得項目設定")
 
-required_fields = [_to_output_field(x) for x in REQUIRED_FIELDS_DISPLAY]
-required_display_labels = [
-    _ui_label_with_marker(
-        _to_output_field(x),
-        family_output_labels.get(_to_output_field(x), x),
-    )
-    for x in REQUIRED_FIELDS_DISPLAY
-]
-
 st.caption("必須項目")
-st.write(" / ".join(required_display_labels))
+required_cols = st.columns(4)
+selected_required_fields: list[str] = []
+required_rows_per_col = 5
+for i, display_name in enumerate(REQUIRED_FIELDS_DISPLAY):
+    col_idx = min(i // required_rows_per_col, 3)
+    col = required_cols[col_idx]
+    mapped_name = _to_output_field(display_name)
+    label_base = family_output_labels.get(mapped_name, display_name)
+    label = _ui_label_with_marker(mapped_name, label_base)
+    key = f"req_{mapped_name}"
+    checked = col.checkbox(
+        label,
+        value=True,
+        key=key,
+    )
+    if checked:
+        selected_required_fields.append(mapped_name)
 
 st.caption("オプション項目")
 optional_cols = st.columns(4)
@@ -1301,7 +1308,7 @@ use_input_priority = st.checkbox(
 )
 # st.caption("※ 項目名の後ろに「*」が付与されている項目が入力ファイル値を優先する対象です。")
 
-selected_field_set = set(required_fields) | set(selected_optional_fields)
+selected_field_set = set(selected_required_fields) | set(selected_optional_fields)
 selected_fields = [
     _to_output_field(display_name)
     for display_name in FIELD_ORDER_DISPLAY
