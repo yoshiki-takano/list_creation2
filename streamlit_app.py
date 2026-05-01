@@ -1259,24 +1259,24 @@ if uploaded is not None:
 # ================================================================
 st.header("2. 取得項目設定")
 
-st.caption("必須項目")
-required_cols = st.columns(4)
 selected_required_fields: list[str] = []
-required_rows_per_col = 5
-for i, display_name in enumerate(REQUIRED_FIELDS_DISPLAY):
-    col_idx = min(i // required_rows_per_col, 3)
-    col = required_cols[col_idx]
-    mapped_name = _to_output_field(display_name)
-    label_base = family_output_labels.get(mapped_name, display_name)
-    label = _ui_label_with_marker(mapped_name, label_base)
-    key = f"req_{mapped_name}"
-    checked = col.checkbox(
-        label,
-        value=True,
-        key=key,
-    )
-    if checked:
-        selected_required_fields.append(mapped_name)
+with st.expander("必須項目", expanded=False):
+    required_cols = st.columns(4)
+    required_rows_per_col = 5
+    for i, display_name in enumerate(REQUIRED_FIELDS_DISPLAY):
+        col_idx = min(i // required_rows_per_col, 3)
+        col = required_cols[col_idx]
+        mapped_name = _to_output_field(display_name)
+        label_base = family_output_labels.get(mapped_name, display_name)
+        label = _ui_label_with_marker(mapped_name, label_base)
+        key = f"req_{mapped_name}"
+        checked = col.checkbox(
+            label,
+            value=True,
+            key=key,
+        )
+        if checked:
+            selected_required_fields.append(mapped_name)
 
 st.caption("オプション項目")
 optional_cols = st.columns(4)
