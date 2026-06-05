@@ -204,6 +204,37 @@ OPTIONAL_CHECKBOX_LABELS = {
 
 INPUT_ONLY_FIELDS = {"分類コード", "ランク", "その他", "OTHER", "PDFリンク", "MEMO1", "MEMO2"}
 
+FAMILY_OUTPUT_FIELDS = {"DWPIファミリ", "五庁有効ファミリ", "五庁失効ファミリ", "その他ファミリ"}
+HEAVY_OUTPUT_FIELDS = {"特許分類", "出願人/権利者", "出願人コード", "発明者"}
+PHASE1_BASE_OUTPUT_FIELDS = {
+    "国コード",
+    "公報番号",
+    "公開日",
+    "ステータス",
+    "出願番号",
+    "出願日",
+    "登録日",
+    "ファミリ番号",
+    "DWPIタイトル",
+    "公開番号",
+    "登録番号",
+    "DSI index",
+}
+PHASE1_DOC_DEPENDENT_FIELDS = {"ステータス", "出願番号", "登録日", "ファミリ番号", "DWPIタイトル", "公開番号", "登録番号"}
+GUID_DEPENDENT_OUTPUT_FIELDS = {
+    "請求項1",
+    "独立請求項",
+    "全請求項",
+    "抄録",
+    "DWPI抄録（新規性）",
+    "DWPI抄録（優位性）",
+    "DWPI抄録（用途）",
+    "優先権情報",
+    "タイトル",
+    "出願人コード",
+    "DWPIタイトル",
+} | HEAVY_OUTPUT_FIELDS | FAMILY_OUTPUT_FIELDS | PHASE1_DOC_DEPENDENT_FIELDS
+
 INPUT_FIELD_CANDIDATES = {
     "国コード": ["国コード", "国名コード", "COUNTRY", "COUNTRY_CODE"],
     "ファミリ番号": ["ファミリ番号", "ファミリー番号", "DWPI アクセッション番号", "DWPI_ACCESSION_NUMBER", "FAMILY_NUMBER"],
@@ -216,7 +247,7 @@ INPUT_FIELD_CANDIDATES = {
     "MEMO2": ["MEMO2", "MEMO 2"],
     "PDFリンク": ["PDFリンク", "PDF コピー", "PDF copy"],
     "公開日": ["公開日", "公報発行日","PUBLICATION_DATE"],
-    "ステータス": ["ステータス", "STATUS", "DEAD_ALIVE_STATUS"],
+    "ステータス": ["ステータス", "無効/有効", "STATUS", "DEAD_ALIVE_STATUS"],
     "出願人/権利者": ["出願人/権利者", "譲受人/出願人","ASSIGNEE_NAME", "ASSIGNEE"],
     "タイトル": ["タイトル", "タイトル (英語)","TITLE", "TITLES.TEXT"],
     "DWPIタイトル": ["タイトル - DWPI", "Title - DWPI"],
@@ -517,13 +548,20 @@ def fetch_assignee_codes_by_guid(guids: list[str], api_key: str) -> dict[str, li
     return out
 
 
-def fetch_phase1_doc_fields_by_guid(guids: list[str], api_key: str) -> dict[str, dict]:
+def fetch_phase1_doc_fields_by_guid(
+    guids: list[str],
+    api_key: str,
+    fields: list[str] | None = None,
+) -> dict[str, dict]:
     """Document API から GUID ごとに Phase 1 補完項目を取得する。"""
     guids = list(OrderedDict.fromkeys(
         str(g).strip()
         for g in guids
         if str(g).strip()
     ))
+    req_fields = list(OrderedDict.fromkeys(fields or PHASE1_DOC_FIELDS))
+    if not req_fields:
+        return {}
     if not guids:
         return {}
 
@@ -543,7 +581,7 @@ def fetch_phase1_doc_fields_by_guid(guids: list[str], api_key: str) -> dict[str,
             chunk = guids[i:i + doc_batch_size]
             payload = {
                 "GUIDS": chunk,
-                "FIELDS": PHASE1_DOC_FIELDS,
+                "FIELDS": req_fields,
             }
             attempts, delay = 3, 1.0
             for a in range(1, attempts + 1):
@@ -859,6 +897,70 @@ def _resolve_input_columns(df: pd.DataFrame, target_fields: list[str]) -> dict[s
                 resolved[field] = actual
                 break
     return resolved
+
+
+def _compute_api_target_fields(
+    selected_fields: list[str],
+    resolved_input_cols: dict[str, str],
+    use_input_priority: bool,
+) -> tuple[set[str], set[str]]:
+    """入力列充足状況から API 取得が必要な出力項目を算出する。"""
+    selected = set(selected_fields)
+    input_covered = {f for f in selected if f in resolved_input_cols}
+
+    if use_input_priority:
+        api_target = selected - input_covered
+    else:
+        # 既存仕様: 入力専用列は API 取得対象にしない
+        api_target = {f for f in selected if f not in INPUT_ONLY_FIELDS}
+
+    return api_target, input_covered
+
+
+def _build_phase1_search_by_guid_fields(api_target_fields: set[str]) -> list[str]:
+    fields = ["GUID"]
+    if "公開日" in api_target_fields:
+        fields.append("PUBLICATION_DATE")
+    if "出願日" in api_target_fields:
+        fields.append("APPLICATION_DATE")
+    if "DSI index" in api_target_fields:
+        fields.append("DSI_STRENGTH_INDEX")
+    return fields
+
+
+def _build_phase1_search_by_app_fields(api_target_fields: set[str]) -> list[str]:
+    fields = ["APPLICATION_NUMBER", "PUBLICATION_NUMBER"]
+    if "公開日" in api_target_fields:
+        fields.append("PUBLICATION_DATE")
+    if "出願日" in api_target_fields:
+        fields.append("APPLICATION_DATE")
+    if "DSI index" in api_target_fields:
+        fields.append("DSI_STRENGTH_INDEX")
+    return list(OrderedDict.fromkeys(fields))
+
+
+def _build_phase1_search_by_pub_fields(api_target_fields: set[str]) -> list[str]:
+    fields = ["PUBLICATION_NUMBER"]
+    if "DSI index" in api_target_fields:
+        fields.append("DSI_STRENGTH_INDEX")
+    return fields
+
+
+def _build_phase1_doc_fields(api_target_fields: set[str]) -> list[str]:
+    fields = ["GUID"]
+    if (FAMILY_OUTPUT_FIELDS & api_target_fields) or ("ファミリ番号" in api_target_fields):
+        fields.append("DWPI_ACCESSION_NUMBER")
+    if PHASE1_DOC_DEPENDENT_FIELDS & api_target_fields:
+        fields.append("PUBLICATION_NUMBER")
+    if "ステータス" in api_target_fields:
+        fields.append("DEAD_ALIVE_STATUS")
+    if {"出願番号", "公開番号", "登録番号"} & api_target_fields:
+        fields.append("APPLICATION_NUMBER")
+    if "登録日" in api_target_fields:
+        fields.append("GRANT_DATE")
+    if "DWPIタイトル" in api_target_fields:
+        fields.append("DWPI_TITLE")
+    return list(OrderedDict.fromkeys(fields))
 
 
 def _apply_input_overrides(
@@ -1303,8 +1405,8 @@ for i, display_name in enumerate(optional_display_names):
 
 use_input_priority = st.checkbox(
     "入力ファイルに同名列がある項目は、API値ではなく入力ファイル値を優先して使う",
-    value=False,
-    help="※ 項目名の後ろに「*」が付与されている項目が入力ファイル値を優先する対象です。",
+    value=True,
+    help="※ ON時は、入力列がある項目はAPI取得を行わず、入力値を採用します（空欄でもAPI補完しません）。",
 )
 # st.caption("※ 項目名の後ろに「*」が付与されている項目が入力ファイル値を優先する対象です。")
 
@@ -1884,8 +1986,30 @@ def run_pipeline(
     include_author_abstract: bool,
     include_claims: bool = False,
     family_countries: list[str] | None = None,
+    api_target_fields: set[str] | None = None,
 ) -> list[dict]:
     """test-get-some-values.py の main() 相当処理"""
+    api_target_fields = set(api_target_fields or set())
+    needs_any_api = bool(api_target_fields)
+    need_heavy = bool(HEAVY_OUTPUT_FIELDS & api_target_fields)
+    need_family = bool(FAMILY_OUTPUT_FIELDS & api_target_fields)
+    need_dsi = "DSI index" in api_target_fields
+    need_status = "ステータス" in api_target_fields
+    need_pubdate = "公開日" in api_target_fields
+    need_appdate = "出願日" in api_target_fields
+    need_appnum = bool({"出願番号", "公開番号", "登録番号"} & api_target_fields)
+    need_grant_date = "登録日" in api_target_fields
+    need_dwpi_title = "DWPIタイトル" in api_target_fields
+    need_doc_phase = bool(PHASE1_DOC_DEPENDENT_FIELDS & api_target_fields)
+    need_title = "タイトル" in api_target_fields
+    need_priorities = "優先権情報" in api_target_fields
+    need_assignee_codes = "出願人コード" in api_target_fields
+
+    if not needs_any_api:
+        rows = _append_missing_input_pub_rows([], pub_numbers)
+        rows = _reorder_rows_by_input_pubnums(rows, pub_numbers)
+        return rows
+
     normalized_family_countries = _normalize_family_countries(family_countries or DEFAULT_FAMILY_COUNTRIES)
     progress = st.progress(0, text="Phase 1: 公報番号で検索中...")
 
@@ -1945,14 +2069,16 @@ def run_pipeline(
             st.write(bad_light[:20])
 
     # まず dsi 側と同じ最優先経路で、入力公報番号から日付/DSIを直接先取りする
-    pub_search_map = fetch_phase1_search_fields_by_publication_number(pub_numbers, api_key)
+    pub_search_map = {}
+    if need_dsi:
+        pub_search_map = fetch_phase1_search_fields_by_publication_number(pub_numbers, api_key)
     for d in docs:
         pub_key = str(d.get("PUBLICATION_NUMBER", "") or "").strip().upper()
         if not pub_key:
             continue
         pub_rec = pub_search_map.get(pub_key) or {}
         if pub_rec:
-            for k in ("PUBLICATION_DATE", "APPLICATION_DATE", "DSI_STRENGTH_INDEX"):
+            for k in ("DSI_STRENGTH_INDEX",):
                 v = str(pub_rec.get(k, "") or "").strip()
                 if v:
                     d[k] = v
@@ -1964,16 +2090,59 @@ def run_pipeline(
         if str(d.get("GUID", "")).strip()
     ))
     if phase1_guids:
-        search_fields_map = fetch_phase1_search_fields_by_guid(phase1_guids, api_key)
-        doc_fields_map = fetch_phase1_doc_fields_by_guid(phase1_guids, api_key)
+        search_fields_map: dict[str, dict] = {}
+        search_guid_fields = _build_phase1_search_by_guid_fields(api_target_fields)
+        if len(search_guid_fields) > 1:
+            search_fields_map = {}
+            search_docs = _search_guid_docs_with_string_fallback(phase1_guids, search_guid_fields, api_key)
+            for d in search_docs:
+                g = str(d.get("GUID", "") or "").strip()
+                if not g:
+                    continue
+                search_fields_map[g] = {
+                    "PUBLICATION_DATE": str(d.get("PUBLICATION_DATE", "") or "").strip(),
+                    "APPLICATION_DATE": str(d.get("APPLICATION_DATE", "") or "").strip(),
+                    "DSI_STRENGTH_INDEX": _to_text_keep_zero(d.get("DSI_STRENGTH_INDEX")),
+                }
+
+        doc_fields_map: dict[str, dict] = {}
+        phase1_doc_fields = _build_phase1_doc_fields(api_target_fields)
+        if len(phase1_doc_fields) > 1:
+            doc_fields_map = fetch_phase1_doc_fields_by_guid(phase1_guids, api_key, fields=phase1_doc_fields)
 
         # GUID検索で取れないケースに備え、APPLICATION_NUMBER での日付/DSI補完を準備
-        app_numbers_for_search = list(OrderedDict.fromkeys(
-            str((doc_fields_map.get(g) or {}).get("APPLICATION_NUMBER", "")).strip()
-            for g in phase1_guids
-            if str((doc_fields_map.get(g) or {}).get("APPLICATION_NUMBER", "")).strip()
-        ))
-        app_search_map = fetch_phase1_search_fields_by_application_number(app_numbers_for_search, api_key)
+        app_search_map: dict[str, dict] = {}
+        if need_appdate or need_pubdate or need_dsi:
+            app_numbers_for_search = list(OrderedDict.fromkeys(
+                str((doc_fields_map.get(g) or {}).get("APPLICATION_NUMBER", "")).strip()
+                for g in phase1_guids
+                if str((doc_fields_map.get(g) or {}).get("APPLICATION_NUMBER", "")).strip()
+            ))
+            app_search_fields = _build_phase1_search_by_app_fields(api_target_fields)
+            if len(app_search_fields) > 2:
+                docs_by_app, bad_app = _search_docs_with_basic_in_fallback_tolerant(
+                    field_name="APPLICATION_NUMBER",
+                    values=app_numbers_for_search,
+                    fields=app_search_fields,
+                    api_key=api_key,
+                    chunk_size=40,
+                )
+                if bad_app:
+                    st.warning(
+                        f"Phase 1: APPLICATION_NUMBER 補完検索で 400 要因の値を {len(bad_app)} 件スキップしました。"
+                    )
+                for d in docs_by_app:
+                    pub_no = str(d.get("PUBLICATION_NUMBER", "") or "").strip().upper()
+                    app_no = str(d.get("APPLICATION_NUMBER", "") or "").strip()
+                    rec = {
+                        "PUBLICATION_DATE": str(d.get("PUBLICATION_DATE", "") or "").strip(),
+                        "APPLICATION_DATE": str(d.get("APPLICATION_DATE", "") or "").strip(),
+                        "DSI_STRENGTH_INDEX": _to_text_keep_zero(d.get("DSI_STRENGTH_INDEX")),
+                    }
+                    if pub_no:
+                        app_search_map[pub_no] = rec
+                    if app_no:
+                        app_search_map[app_no] = rec
 
         for d in docs:
             g = str(d.get("GUID", "")).strip()
@@ -1985,6 +2154,8 @@ def run_pipeline(
                     "APPLICATION_DATE",
                     "DSI_STRENGTH_INDEX",
                 ):
+                    if (k == "PUBLICATION_DATE" and not need_pubdate) or (k == "APPLICATION_DATE" and not need_appdate) or (k == "DSI_STRENGTH_INDEX" and not need_dsi):
+                        continue
                     if str(d.get(k, "") or "").strip():
                         continue
                     v = str(search_rec.get(k, "") or "").strip()
@@ -2002,6 +2173,16 @@ def run_pipeline(
                 "GRANT_DATE",
                 "DWPI_TITLE",
             ):
+                if k == "DWPI_ACCESSION_NUMBER" and not (("ファミリ番号" in api_target_fields) or need_family):
+                    continue
+                if k == "DEAD_ALIVE_STATUS" and not need_status:
+                    continue
+                if k == "APPLICATION_NUMBER" and not need_appnum:
+                    continue
+                if k == "GRANT_DATE" and not need_grant_date:
+                    continue
+                if k == "DWPI_TITLE" and not need_dwpi_title:
+                    continue
                 v = str(rec.get(k, "") or "").strip()
                 if v:
                     d[k] = v
@@ -2012,6 +2193,8 @@ def run_pipeline(
             app_rec = app_search_map.get(pub_key) or app_search_map.get(app_key) or {}
             if app_rec:
                 for k in ("PUBLICATION_DATE", "APPLICATION_DATE", "DSI_STRENGTH_INDEX"):
+                    if (k == "PUBLICATION_DATE" and not need_pubdate) or (k == "APPLICATION_DATE" and not need_appdate) or (k == "DSI_STRENGTH_INDEX" and not need_dsi):
+                        continue
                     if str(d.get(k, "") or "").strip():
                         continue
                     v = str(app_rec.get(k, "") or "").strip()
@@ -2027,50 +2210,51 @@ def run_pipeline(
     progress.progress(20, text=f"Phase 2 完了: {len(merged_docs)} 件に集約")
 
     # Phase 3 HEAVY
-    pubs_raw = list(OrderedDict.fromkeys(
-        str(d.get("PUBLICATION_NUMBER", "")).strip()
-        for d in merged_docs
-        if str(d.get("PUBLICATION_NUMBER", "")).strip()
-    ))
-    pubs, heavy_invalid_samples = _extract_publication_numbers(pd.Series(pubs_raw))
-    if heavy_invalid_samples:
-        st.warning(
-            f"Phase 3: API結果由来の公報番号で形式不正を {len(heavy_invalid_samples)} 件除外しました。"
-        )
-    if pubs:
-        progress.progress(25, text="Phase 3: 詳細フィールド取得中...")
-        try:
-            heavy_docs, bad_heavy = _fetch_publication_docs_tolerant(pubs, FIELDS_REQ_HEAVY, api_key)
-            if bad_heavy:
-                st.warning(
-                    f"Phase 3: API 400要因の公報番号を {len(bad_heavy)} 件スキップしました。"
-                )
-        except requests.HTTPError as e:
-            status = getattr(e.response, "status_code", None)
-            if status == 400:
-                # 念のため入力由来の公報番号で再実行（不正値混入時のフォールバック）
-                st.warning("Phase 3: 400発生のため、入力ファイルの公報番号で再試行します。")
-                heavy_docs, bad_heavy_fallback = _fetch_publication_docs_tolerant(pub_numbers, FIELDS_REQ_HEAVY, api_key)
-                if bad_heavy_fallback:
-                    st.warning(
-                        f"Phase 3(再試行): API 400要因の公報番号を {len(bad_heavy_fallback)} 件スキップしました。"
-                    )
-            else:
-                raise
-        merge_heavy_fields(merged_docs, heavy_docs)
-
-        # HEAVY取得で一部取りこぼしが起きる場合があるため、欠損行のみ再照会する
-        recovery_stats = _recover_heavy_fields_if_needed(merged_docs, api_key)
-        if recovery_stats["targeted"] > 0:
-            st.info(
-                "Phase 3: 欠損が疑われる公報を再照会しました "
-                f"(対象={recovery_stats['targeted']}件, 取得doc={recovery_stats['retried_docs']}件)"
-            )
-        if recovery_stats["unresolved"] > 0:
+    if need_heavy:
+        pubs_raw = list(OrderedDict.fromkeys(
+            str(d.get("PUBLICATION_NUMBER", "")).strip()
+            for d in merged_docs
+            if str(d.get("PUBLICATION_NUMBER", "")).strip()
+        ))
+        pubs, heavy_invalid_samples = _extract_publication_numbers(pd.Series(pubs_raw))
+        if heavy_invalid_samples:
             st.warning(
-                "Phase 3: 再照会後も主要項目が空の公報が "
-                f"{recovery_stats['unresolved']} 件あります（元データ未収録の可能性あり）。"
+                f"Phase 3: API結果由来の公報番号で形式不正を {len(heavy_invalid_samples)} 件除外しました。"
             )
+        if pubs:
+            progress.progress(25, text="Phase 3: 詳細フィールド取得中...")
+            try:
+                heavy_docs, bad_heavy = _fetch_publication_docs_tolerant(pubs, FIELDS_REQ_HEAVY, api_key)
+                if bad_heavy:
+                    st.warning(
+                        f"Phase 3: API 400要因の公報番号を {len(bad_heavy)} 件スキップしました。"
+                    )
+            except requests.HTTPError as e:
+                status = getattr(e.response, "status_code", None)
+                if status == 400:
+                    # 念のため入力由来の公報番号で再実行（不正値混入時のフォールバック）
+                    st.warning("Phase 3: 400発生のため、入力ファイルの公報番号で再試行します。")
+                    heavy_docs, bad_heavy_fallback = _fetch_publication_docs_tolerant(pub_numbers, FIELDS_REQ_HEAVY, api_key)
+                    if bad_heavy_fallback:
+                        st.warning(
+                            f"Phase 3(再試行): API 400要因の公報番号を {len(bad_heavy_fallback)} 件スキップしました。"
+                        )
+                else:
+                    raise
+            merge_heavy_fields(merged_docs, heavy_docs)
+
+            # HEAVY取得で一部取りこぼしが起きる場合があるため、欠損行のみ再照会する
+            recovery_stats = _recover_heavy_fields_if_needed(merged_docs, api_key)
+            if recovery_stats["targeted"] > 0:
+                st.info(
+                    "Phase 3: 欠損が疑われる公報を再照会しました "
+                    f"(対象={recovery_stats['targeted']}件, 取得doc={recovery_stats['retried_docs']}件)"
+                )
+            if recovery_stats["unresolved"] > 0:
+                st.warning(
+                    "Phase 3: 再照会後も主要項目が空の公報が "
+                    f"{recovery_stats['unresolved']} 件あります（元データ未収録の可能性あり）。"
+                )
     progress.progress(40, text="Phase 3 完了")
 
     # Phase 4 Claims
@@ -2116,7 +2300,7 @@ def run_pipeline(
         progress.progress(75, text="Phase 5 スキップ")
 
     # Phase 6 Priorities
-    if guids:
+    if need_priorities and guids:
         progress.progress(76, text="Phase 6: 優先権情報取得中...")
         priorities_map = fetch_priorities_by_guid(guids, api_key)
         for d in merged_docs:
@@ -2128,7 +2312,7 @@ def run_pipeline(
         progress.progress(76, text="Phase 6 スキップ")
 
     # Phase 7 Titles
-    if guids:
+    if need_title and guids:
         progress.progress(77, text="Phase 7: タイトル取得中...")
         titles_map = fetch_titles_by_guid(guids, api_key)
         for d in merged_docs:
@@ -2140,7 +2324,7 @@ def run_pipeline(
         progress.progress(77, text="Phase 7 スキップ")
 
     # Phase 8 Assignee codes (DWPI_ASSIGNEES.CODE)
-    if guids:
+    if need_assignee_codes and guids:
         progress.progress(78, text="Phase 8: 出願人コード取得中...")
         assignee_code_map = fetch_assignee_codes_by_guid(guids, api_key)
         for d in merged_docs:
@@ -2153,36 +2337,42 @@ def run_pipeline(
         progress.progress(78, text="Phase 8 スキップ")
 
     # Phase 9 Application Number map
-    progress.progress(80, text="Phase 9: 出願番号マップ構築中...")
-    app_numbers = list(OrderedDict.fromkeys(
-        str(d.get("APPLICATION_NUMBER", "")).strip()
-        for d in merged_docs
-        if str(d.get("APPLICATION_NUMBER", "")).strip()
-    ))
-    app_map = build_appnum_to_pub_map(app_numbers, api_key)
+    app_map = {}
+    if need_appnum:
+        progress.progress(80, text="Phase 9: 出願番号マップ構築中...")
+        app_numbers = list(OrderedDict.fromkeys(
+            str(d.get("APPLICATION_NUMBER", "")).strip()
+            for d in merged_docs
+            if str(d.get("APPLICATION_NUMBER", "")).strip()
+        ))
+        app_map = build_appnum_to_pub_map(app_numbers, api_key)
     progress.progress(88, text="Phase 9 完了")
 
     # Phase 10 DWPI family
-    progress.progress(89, text="Phase 10: DWPIファミリー取得中...")
-    acc_list = list(OrderedDict.fromkeys(
-        str(d.get("DWPI_ACCESSION_NUMBER", "")).strip()
-        for d in merged_docs
-        if str(d.get("DWPI_ACCESSION_NUMBER", "")).strip()
-    ))
-    fam_map = build_acc_to_dwpi_family_map(
-        acc_list,
-        api_key,
-        family_countries=normalized_family_countries,
-    )
+    fam_map = {}
+    if need_family:
+        progress.progress(89, text="Phase 10: DWPIファミリー取得中...")
+        acc_list = list(OrderedDict.fromkeys(
+            str(d.get("DWPI_ACCESSION_NUMBER", "")).strip()
+            for d in merged_docs
+            if str(d.get("DWPI_ACCESSION_NUMBER", "")).strip()
+        ))
+        fam_map = build_acc_to_dwpi_family_map(
+            acc_list,
+            api_key,
+            family_countries=normalized_family_countries,
+        )
     progress.progress(97, text="Phase 10 完了")
 
     # Phase 10.5: KR 登録補完（公開日・出願日・出願人・発明者・特許分類）
-    progress.progress(98, text="Phase 10.5: KR 登録補完中...")
-    _supplement_kr_registered_in_merged(merged_docs, api_key)
+    if bool(api_target_fields & {"公開日", "出願日", "出願人/権利者", "発明者", "特許分類"}):
+        progress.progress(98, text="Phase 10.5: KR 登録補完中...")
+        _supplement_kr_registered_in_merged(merged_docs, api_key)
 
     # Phase 10.6: DSI 最終補完
-    progress.progress(99, text="Phase 10.6: DSI 補完中...")
-    _supplement_dsi_for_merged_docs(merged_docs, api_key)
+    if need_dsi:
+        progress.progress(99, text="Phase 10.6: DSI 補完中...")
+        _supplement_dsi_for_merged_docs(merged_docs, api_key)
 
     # Phase 11 Build output rows
     rows = build_output_rows(merged_docs, app_map, fam_map)
@@ -2196,14 +2386,37 @@ def run_pipeline(
 
 if run_btn and pub_numbers and api_key_input:
     try:
+        input_df = st.session_state.get("source_df")
+        input_pub_col = st.session_state.get("target_col")
+        input_record_map: dict[str, dict] = {}
+        resolved_input_cols: dict[str, str] = {}
+        if isinstance(input_df, pd.DataFrame) and input_pub_col in input_df.columns:
+            input_record_map = _build_input_record_map(input_df, input_pub_col)
+            resolved_input_cols = _resolve_input_columns(input_df, selected_fields)
+
+        api_target_fields, input_covered_fields = _compute_api_target_fields(
+            selected_fields=selected_fields,
+            resolved_input_cols=resolved_input_cols,
+            use_input_priority=use_input_priority,
+        )
+
+        if use_input_priority and input_covered_fields:
+            covered_preview = sorted(input_covered_fields)
+            st.info(
+                "入力列で充足されるため API 取得を抑止した項目: "
+                f"{len(input_covered_fields)} 件"
+            )
+            with st.expander("API取得抑止項目の一覧"):
+                st.write(covered_preview)
+
         with st.spinner("処理中..."):
             include_dwpi_abstract = any(
-                f in selected_fields
+                f in api_target_fields
                 for f in ["DWPI抄録（新規性）", "DWPI抄録（優位性）", "DWPI抄録（用途）"]
             )
-            include_author_abstract = "抄録" in selected_fields
+            include_author_abstract = "抄録" in api_target_fields
             include_claims = any(
-                f in selected_fields
+                f in api_target_fields
                 for f in ["請求項1", "独立請求項", "全請求項"]
             )
             rows = run_pipeline(
@@ -2213,13 +2426,10 @@ if run_btn and pub_numbers and api_key_input:
                 include_author_abstract,
                 include_claims=include_claims,
                 family_countries=selected_family_countries,
+                api_target_fields=api_target_fields,
             )
 
-        input_df = st.session_state.get("source_df")
-        input_pub_col = st.session_state.get("target_col")
-        if isinstance(input_df, pd.DataFrame) and input_pub_col in input_df.columns:
-            input_record_map = _build_input_record_map(input_df, input_pub_col)
-            resolved_input_cols = _resolve_input_columns(input_df, selected_fields)
+        if input_record_map:
             rows = _apply_input_overrides(
                 rows=rows,
                 input_record_map=input_record_map,
@@ -2229,7 +2439,8 @@ if run_btn and pub_numbers and api_key_input:
             )
 
         # 最終安全網: 出力行で DSI index が空のものを再補完
-        _supplement_dsi_for_rows(rows, api_key_input)
+        if "DSI index" in api_target_fields:
+            _supplement_dsi_for_rows(rows, api_key_input)
         if include_author_abstract:
             _supplement_jp_registered_author_abstracts(rows, api_key_input)
 
