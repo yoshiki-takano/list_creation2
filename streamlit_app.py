@@ -139,7 +139,7 @@ def _load_input(file_bytes: bytes, file_name: str) -> dict:
                 result["target_col"] = norm_cols[candidate.upper()]
                 break
 
-        for candidate in ("JUDGMENT", "JUDGEMENT"):
+        for candidate in ("JUDGMENT", "JUDGEMENT", "判定", "判断"):
             if candidate in norm_cols:
                 result["judgment_col"] = norm_cols[candidate]
                 break
@@ -283,7 +283,7 @@ if uploaded is not None:
             if loaded["filtered_count"] == 0:
                 st.warning("relevant の行が0件のため、API照会対象がありません。")
         else:
-            st.info("JUDGMENT/JUDGEMENT 列がないため、全行を対象にします。")
+            st.info("JUDGMENT/JUDGEMENT/判定/判断 列がないため、全行を対象にします。")
 
         st.success(
             f"列「{target_col}」から {len(pub_numbers)} 件の公報番号を読み込みました"
