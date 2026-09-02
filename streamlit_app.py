@@ -11,6 +11,8 @@ import os
 import sys
 import re
 import time
+import hashlib
+import logging
 import tempfile
 import importlib.util
 import zipfile
@@ -20,6 +22,8 @@ import streamlit as st
 from streamlit import column_config
 import pandas as pd
 import xlsxwriter
+
+logger = logging.getLogger(__name__)
 
 # ================================================================
 # test-get-some-values.py の処理関数を再利用
@@ -41,7 +45,6 @@ _pub_link_spec.loader.exec_module(_pub_link_mod)
 # Pylance の reportMissingImports 回避のため、動的ロード済みモジュールから参照を束縛する
 OUTPUT_FIELDS = _mod.OUTPUT_FIELDS
 API_KEY_ENV = _mod.API_KEY_ENV
-FIELDS_REQ_LIGHT = _mod.FIELDS_REQ_LIGHT
 FIELDS_REQ_HEAVY = _mod.FIELDS_REQ_HEAVY
 fetch_by_in = _mod.fetch_by_in
 aggregate_docs = _mod.aggregate_docs
@@ -196,6 +199,9 @@ OPTIONAL_FIELD_DEFAULTS = {
 
 DISABLED_OPTIONAL_FIELDS: set[str] = set()
 
+# 単票（1公報=1リクエスト）再取得の上限。レート制限と長時間ブロックを避ける。
+SINGLE_RETRY_LIMIT = 50
+
 OPTIONAL_CHECKBOX_LABELS = {
     "分類コード": "分類コード (CODE)",
     "ランク": "ランク (RANK)",
@@ -253,7 +259,6 @@ INPUT_FIELD_CANDIDATES = {
     "DWPIタイトル": ["タイトル - DWPI", "Title - DWPI"],
     "出願人コード": ["出願人コード", "ASSIGNEE_CODE"],
     "発明者": ["発明者", "INVENTOR", "INVENTOR_NAME"],
-    "出願人コード": ["出願人コード", "ASSIGNEE_CODE"],
     "公開番号": ["公開番号"],
     "登録番号": ["登録番号"],
     "登録日": ["登録日", "GRANT_DATE"],
@@ -1128,7 +1133,12 @@ def _recover_heavy_fields_if_needed(merged_docs: list[dict], api_key: str) -> di
     ))
 
     # 2) まだ空なら単票で再照会（バッチ応答揺れ対策）
-    for pub in unresolved:
+    if len(unresolved) > SINGLE_RETRY_LIMIT:
+        st.warning(
+            f"Phase 3: 単票再照会は上限 {SINGLE_RETRY_LIMIT} 件までとし、"
+            f"残り {len(unresolved) - SINGLE_RETRY_LIMIT} 件はスキップしました。"
+        )
+    for pub in unresolved[:SINGLE_RETRY_LIMIT]:
         one_docs, _ = _fetch_publication_docs_tolerant([pub], FIELDS_REQ_HEAVY, api_key)
         if one_docs:
             merge_heavy_fields(merged_docs, one_docs)
@@ -1182,13 +1192,14 @@ def _extract_publication_numbers(series: pd.Series) -> tuple[list[str], list[str
     return valid, invalid
 
 
-def _extract_pub_links_from_uploaded_excel(
-    uploaded_file,
+def _extract_pub_links_from_excel_bytes(
+    file_bytes: bytes,
+    file_name: str,
     source_df: pd.DataFrame,
     publication_col: str,
 ) -> dict[str, str]:
     """入力Excelの公報番号セルに埋め込まれたリンクを抽出して pub->url へ変換する。"""
-    name_lower = str(getattr(uploaded_file, "name", "")).lower()
+    name_lower = str(file_name or "").lower()
     if not (name_lower.endswith(".xlsx") or name_lower.endswith(".xlsm")):
         return {}
 
@@ -1204,7 +1215,7 @@ def _extract_pub_links_from_uploaded_excel(
     try:
         suffix = ".xlsm" if name_lower.endswith(".xlsm") else ".xlsx"
         with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-            tmp.write(uploaded_file.getvalue())
+            tmp.write(file_bytes)
             tmp_path = tmp.name
 
         rows = _pub_link_mod.extract_pub_links(tmp_path, sheet_name=None, header_row=1)
@@ -1224,6 +1235,89 @@ def _extract_pub_links_from_uploaded_excel(
                 os.remove(tmp_path)
             except OSError:
                 pass
+
+
+@st.cache_data(show_spinner=False)
+def _load_input(file_bytes: bytes, file_name: str) -> dict:
+    """アップロードファイルを解析する。UI描画に必要な件数等も戻り値に含める。"""
+    result: dict = {
+        "df": pd.DataFrame(),
+        "columns": [],
+        "target_col": None,
+        "judgment_col": None,
+        "pub_numbers": [],
+        "invalid_samples": [],
+        "pub_link_map": {},
+        "total_count": 0,
+        "filtered_count": 0,
+        "link_error": "",
+        "load_error": "",
+    }
+
+    try:
+        name_lower = str(file_name or "").lower()
+        buf = io.BytesIO(file_bytes)
+        if name_lower.endswith(".csv"):
+            df_in = pd.read_csv(buf, dtype=str)
+        else:
+            df_in = pd.read_excel(buf, dtype=str)
+    except Exception as e:
+        result["load_error"] = str(e)
+        return result
+
+    result["columns"] = list(df_in.columns)
+
+    try:
+        # 列名を正規化（前後空白除去・大文字化して比較）
+        col_map = {c.strip(): c for c in df_in.columns}
+        norm_cols = {k.upper(): v for k, v in col_map.items()}
+
+        for candidate in ("公報番号", "PUBLICATION NUMBER", "PUBLICATION_NUMBER"):
+            if candidate.upper() in norm_cols:
+                result["target_col"] = norm_cols[candidate.upper()]
+                break
+
+        for candidate in ("JUDGMENT", "JUDGEMENT"):
+            if candidate in norm_cols:
+                result["judgment_col"] = norm_cols[candidate]
+                break
+
+        target_col = result["target_col"]
+        if target_col is None:
+            return result
+
+        source_df = df_in
+        result["total_count"] = len(source_df)
+        judgment_col = result["judgment_col"]
+        if judgment_col is not None:
+            judgment_mask = (
+                source_df[judgment_col]
+                .fillna("")
+                .astype(str)
+                .str.strip()
+                .str.lower()
+                .eq("relevant")
+            )
+            result["filtered_count"] = int(judgment_mask.sum())
+            source_df = source_df[judgment_mask].copy()
+
+        pub_numbers, invalid_samples = _extract_publication_numbers(source_df[target_col])
+        result["df"] = source_df
+        result["pub_numbers"] = pub_numbers
+        result["invalid_samples"] = invalid_samples
+    except Exception as e:
+        result["load_error"] = str(e)
+        return result
+
+    try:
+        result["pub_link_map"] = _extract_pub_links_from_excel_bytes(
+            file_bytes, file_name, source_df, target_col
+        )
+    except Exception as e:
+        result["pub_link_map"] = {}
+        result["link_error"] = str(e)
+
+    return result
 
 
 # ================================================================
@@ -1276,84 +1370,52 @@ source_df = pd.DataFrame()
 target_col = None
 
 if uploaded is not None:
-    try:
-        name_lower = uploaded.name.lower()
-        if name_lower.endswith(".csv"):
-            df_in = pd.read_csv(uploaded, dtype=str)
-        else:
-            df_in = pd.read_excel(uploaded, dtype=str)
+    loaded = _load_input(uploaded.getvalue(), uploaded.name)
 
-        # 列名を正規化（前後空白除去・大文字化して比較）
-        col_map = {c.strip(): c for c in df_in.columns}
-        norm_cols = {k.upper(): v for k, v in col_map.items()}
+    if loaded["load_error"]:
+        st.error(f"ファイルの読み込みに失敗しました: {loaded['load_error']}")
+    elif loaded["target_col"] is None:
+        st.error(
+            "「公報番号」または「Publication Number」列が見つかりません。"
+            f"見つかった列: {loaded['columns']}"
+        )
+    else:
+        source_df = loaded["df"]
+        target_col = loaded["target_col"]
+        pub_numbers = loaded["pub_numbers"]
+        invalid_samples = loaded["invalid_samples"]
+        input_pub_link_map = loaded["pub_link_map"]
 
-        target_col = None
-        for candidate in ("公報番号", "PUBLICATION NUMBER", "PUBLICATION_NUMBER"):
-            if candidate.upper() in norm_cols:
-                target_col = norm_cols[candidate.upper()]
-                break
-
-        judgment_col = None
-        for candidate in ("JUDGMENT", "JUDGEMENT"):
-            if candidate in norm_cols:
-                judgment_col = norm_cols[candidate]
-                break
-
-        if target_col is None:
-            st.error(
-                "「公報番号」または「Publication Number」列が見つかりません。"
-                f"見つかった列: {list(df_in.columns)}"
+        if loaded["judgment_col"] is not None:
+            st.info(
+                f"列「{loaded['judgment_col']}」で relevant の行のみ抽出: "
+                f"{loaded['filtered_count']}/{loaded['total_count']} 行"
             )
+            if loaded["filtered_count"] == 0:
+                st.warning("relevant の行が0件のため、API照会対象がありません。")
         else:
-            source_df = df_in
-            if judgment_col is not None:
-                judgment_mask = (
-                    source_df[judgment_col]
-                    .fillna("")
-                    .astype(str)
-                    .str.strip()
-                    .str.lower()
-                    .eq("relevant")
-                )
-                filtered_count = int(judgment_mask.sum())
-                total_count = len(source_df)
-                source_df = source_df[judgment_mask].copy()
-                st.info(
-                    f"列「{judgment_col}」で relevant の行のみ抽出: "
-                    f"{filtered_count}/{total_count} 行"
-                )
-                if filtered_count == 0:
-                    st.warning("relevant の行が0件のため、API照会対象がありません。")
-            else:
-                st.info("JUDGMENT/JUDGEMENT 列がないため、全行を対象にします。")
+            st.info("JUDGMENT/JUDGEMENT 列がないため、全行を対象にします。")
 
-            pub_numbers, invalid_samples = _extract_publication_numbers(source_df[target_col])
-            st.success(
-                f"列「{target_col}」から {len(pub_numbers)} 件の公報番号を読み込みました"
+        st.success(
+            f"列「{target_col}」から {len(pub_numbers)} 件の公報番号を読み込みました"
+        )
+        if loaded["link_error"]:
+            st.warning(f"公報番号リンクの抽出に失敗しました（処理は継続）: {loaded['link_error']}")
+
+        st.session_state["source_df"] = source_df.copy()
+        st.session_state["target_col"] = target_col
+        st.session_state["input_pub_link_map"] = input_pub_link_map
+        if input_pub_link_map:
+            st.info(f"公報番号リンクを {len(input_pub_link_map)} 件抽出しました")
+        with st.expander("読み込んだ公報番号（先頭20件）"):
+            st.write(pub_numbers[:20])
+        if invalid_samples:
+            st.warning(
+                f"形式不正の値を {len(invalid_samples)} 件スキップしました。"
+                "（先頭20件を表示）"
             )
-            try:
-                input_pub_link_map = _extract_pub_links_from_uploaded_excel(uploaded, source_df, target_col)
-            except Exception as e:
-                input_pub_link_map = {}
-                st.warning(f"公報番号リンクの抽出に失敗しました（処理は継続）: {e}")
-
-            st.session_state["source_df"] = source_df.copy()
-            st.session_state["target_col"] = target_col
-            st.session_state["input_pub_link_map"] = input_pub_link_map
-            if input_pub_link_map:
-                st.info(f"公報番号リンクを {len(input_pub_link_map)} 件抽出しました")
-            with st.expander("読み込んだ公報番号（先頭20件）"):
-                st.write(pub_numbers[:20])
-            if invalid_samples:
-                st.warning(
-                    f"形式不正の値を {len(invalid_samples)} 件スキップしました。"
-                    "（先頭20件を表示）"
-                )
-                with st.expander("スキップした値（先頭20件）"):
-                    st.write(invalid_samples[:20])
-
-    except Exception as e:
-        st.error(f"ファイルの読み込みに失敗しました: {e}")
+            with st.expander("スキップした値（先頭20件）"):
+                st.write(invalid_samples[:20])
 
 
 # ================================================================
@@ -1361,54 +1423,60 @@ if uploaded is not None:
 # ================================================================
 st.header("2. 取得項目設定")
 
-selected_required_fields: list[str] = []
-with st.expander("必須項目", expanded=False):
-    required_cols = st.columns(4)
-    required_rows_per_col = 5
-    for i, display_name in enumerate(REQUIRED_FIELDS_DISPLAY):
-        col_idx = min(i // required_rows_per_col, 3)
-        col = required_cols[col_idx]
-        mapped_name = _to_output_field(display_name)
-        label_base = family_output_labels.get(mapped_name, display_name)
-        label = _ui_label_with_marker(mapped_name, label_base)
-        key = f"req_{mapped_name}"
+# チェックボックス操作のたびに再実行されないよう、設定と実行を1つのフォームにまとめる。
+with st.form("field_settings"):
+    selected_required_fields: list[str] = []
+    with st.expander("必須項目", expanded=False):
+        required_cols = st.columns(4)
+        required_rows_per_col = 5
+        for i, display_name in enumerate(REQUIRED_FIELDS_DISPLAY):
+            col_idx = min(i // required_rows_per_col, 3)
+            col = required_cols[col_idx]
+            mapped_name = _to_output_field(display_name)
+            label_base = family_output_labels.get(mapped_name, display_name)
+            label = _ui_label_with_marker(mapped_name, label_base)
+            key = f"req_{mapped_name}"
+            checked = col.checkbox(
+                label,
+                value=True,
+                key=key,
+            )
+            if checked:
+                selected_required_fields.append(mapped_name)
+
+    st.caption("オプション項目")
+    optional_cols = st.columns(4)
+    selected_optional_fields: list[str] = []
+    optional_display_names = list(OPTIONAL_FIELD_DEFAULTS.keys())
+    rows_per_col = 5
+    for i, display_name in enumerate(optional_display_names):
+        col_idx = min(i // rows_per_col, 3)
+        col = optional_cols[col_idx]
+        label_base = OPTIONAL_CHECKBOX_LABELS.get(display_name, display_name)
+        label = _ui_label_with_marker(display_name, label_base)
+        key = f"opt_{display_name}"
+        is_disabled = display_name in DISABLED_OPTIONAL_FIELDS
         checked = col.checkbox(
             label,
-            value=True,
+            value=False if is_disabled else OPTIONAL_FIELD_DEFAULTS[display_name],
             key=key,
+            disabled=is_disabled,
         )
-        if checked:
-            selected_required_fields.append(mapped_name)
+        if checked and not is_disabled:
+            selected_optional_fields.append(_to_output_field(display_name))
 
-st.caption("オプション項目")
-optional_cols = st.columns(4)
-selected_optional_fields: list[str] = []
-optional_display_names = list(OPTIONAL_FIELD_DEFAULTS.keys())
-rows_per_col = 5
-for i, display_name in enumerate(optional_display_names):
-    col_idx = min(i // rows_per_col, 3)
-    col = optional_cols[col_idx]
-    label_base = OPTIONAL_CHECKBOX_LABELS.get(display_name, display_name)
-    label = _ui_label_with_marker(display_name, label_base)
-    key = f"opt_{display_name}"
-    is_disabled = display_name in DISABLED_OPTIONAL_FIELDS
-    if is_disabled:
-        st.session_state[key] = False
-    checked = col.checkbox(
-        label,
-        value=False if is_disabled else OPTIONAL_FIELD_DEFAULTS[display_name],
-        key=key,
-        disabled=is_disabled,
+    use_input_priority = st.checkbox(
+        "入力ファイルに同名列がある項目は、API値ではなく入力ファイル値を優先して使う",
+        value=True,
+        help="※ ON時は、入力列がある項目はAPI取得を行わず、入力値を採用します（空欄でもAPI補完しません）。",
     )
-    if checked and not is_disabled:
-        selected_optional_fields.append(_to_output_field(display_name))
 
-use_input_priority = st.checkbox(
-    "入力ファイルに同名列がある項目は、API値ではなく入力ファイル値を優先して使う",
-    value=True,
-    help="※ ON時は、入力列がある項目はAPI取得を行わず、入力値を採用します（空欄でもAPI補完しません）。",
-)
-# st.caption("※ 項目名の後ろに「*」が付与されている項目が入力ファイル値を優先する対象です。")
+    st.subheader("3. 実行")
+    run_btn = st.form_submit_button(
+        "API 照会を開始",
+        disabled=(not pub_numbers or not api_key_input),
+        type="primary",
+    )
 
 selected_field_set = set(selected_required_fields) | set(selected_optional_fields)
 selected_fields = [
@@ -1416,21 +1484,6 @@ selected_fields = [
     for display_name in FIELD_ORDER_DISPLAY
     if _to_output_field(display_name) in selected_field_set
 ]
-
-# # 画面表示名と内部列名が異なる項目の補足
-# if "DWPIファミリ" in selected_fields:
-#     st.caption("※ DWPIファミリーメンバーは出力列名「DWPIファミリ」として扱います。")
-
-
-# ================================================================
-# ④ 実行ボタン
-# ================================================================
-st.header("3. 実行")
-run_btn = st.button(
-    "API 照会を開始",
-    disabled=(not pub_numbers or not api_key_input),
-    type="primary",
-)
 
 if not api_key_input:
     st.warning("API Key を入力してください（サイドバー）")
@@ -2031,10 +2084,17 @@ def run_pipeline(
     missing_base = list(OrderedDict.fromkeys(missing_base))
 
     if missing_base:
+        retry_targets = missing_base[:SINGLE_RETRY_LIMIT]
         st.info(f"Phase 1: ベースドキュメント未返却 {len(missing_base)} 件に対して再取得を実行します。")
+        if len(missing_base) > SINGLE_RETRY_LIMIT:
+            st.warning(
+                f"Phase 1: 単票再取得は上限 {SINGLE_RETRY_LIMIT} 件までとし、"
+                f"残り {len(missing_base) - SINGLE_RETRY_LIMIT} 件はスキップしました。"
+            )
         retry_docs: list[dict] = []
         retry_bad: list[str] = []
-        for pn in missing_base:
+        for i, pn in enumerate(retry_targets, start=1):
+            progress.progress(5, text=f"Phase 1: 単票再取得中 ({i}/{len(retry_targets)})...")
             one_docs, one_bad = _fetch_publication_docs_tolerant([pn], PHASE1_SEARCH_FIELDS, api_key)
             if one_docs:
                 retry_docs.extend(one_docs)
@@ -2125,7 +2185,7 @@ def run_pipeline(
                     values=app_numbers_for_search,
                     fields=app_search_fields,
                     api_key=api_key,
-                    chunk_size=40,
+                    split_size=40,
                 )
                 if bad_app:
                     st.warning(
@@ -2381,6 +2441,7 @@ def run_pipeline(
     rows = _append_missing_input_pub_rows(rows, pub_numbers)
     rows = _reorder_rows_by_input_pubnums(rows, pub_numbers)
     progress.progress(100, text=f"完了: {len(rows)} 行を生成しました")
+    progress.empty()
     return rows
 
 
@@ -2450,75 +2511,16 @@ if run_btn and pub_numbers and api_key_input:
         st.success(f"✅ 処理完了: {len(rows)} 行")
 
     except Exception as e:
+        logger.exception("パイプライン実行中にエラーが発生しました")
         st.error(f"エラーが発生しました: {e}")
-        st.exception(e)
 
 
-# ================================================================
-# ⑥ 結果表示・ダウンロード
-# ================================================================
-if "result_rows" in st.session_state:
-    rows = st.session_state["result_rows"]
-    selected_fields = st.session_state.get("selected_fields", OUTPUT_FIELDS)
-    family_output_labels_result = st.session_state.get(
-        "family_output_labels",
-        _build_family_output_labels(DEFAULT_FAMILY_COUNTRIES),
-    )
-    if not isinstance(family_output_labels_result, dict):
-        family_output_labels_result = _build_family_output_labels(DEFAULT_FAMILY_COUNTRIES)
-    selected_fields_display = [
-        family_output_labels_result.get(col, col)
-        for col in selected_fields
-    ]
-    input_pub_link_map = st.session_state.get("input_pub_link_map", {})
-    if not isinstance(input_pub_link_map, dict):
-        input_pub_link_map = {}
-
-    st.header("4. 結果")
-
-    dated_base_name = f"{time.strftime('%Y%m%d')}_特許データファイル"
-
-    df_out = pd.DataFrame(rows)
-    for col in selected_fields:
-        if col not in df_out.columns:
-            df_out[col] = ""
-    df_out = df_out[selected_fields]
-    df_out = df_out.rename(columns={
-        src: dst
-        for src, dst in family_output_labels_result.items()
-        if src in df_out.columns and src != dst
-    })
-    df_out = df_out[selected_fields_display]
-
-    # 列幅定義（画面表示・Excel出力で共用）
-    _col_widths = {
-        "国コード": 8, "国名コード": 8, "ステータス": 8,
-        "ファミリ番号": 12,
-        "公報番号": 16, "公開番号": 16, "登録番号": 16, "出願番号": 16,
-        "分類コード": 14, "ランク": 14, "その他": 14, "OTHER": 14, "MEMO1": 14, "MEMO2": 14,
-        "公開日": 11, "出願日": 11, "登録日": 11,
-        "出願人/権利者": 30, "特許分類": 30, "優先権情報": 30,
-        "五庁有効ファミリ": 30, "五庁失効ファミリ": 30, "その他ファミリ": 30,
-        "DWPIファミリ": 30, "発明者": 20,
-        "PDFリンク": 5,
-        "タイトル": 36, "DWPIタイトル": 36, "抄録": 36,
-        "DWPI抄録（新規性）": 36, "DWPI抄録（優位性）": 36, "DWPI抄録（用途）": 36,
-        "請求項1": 36, "独立請求項": 36, "全請求項": 36,
-    }
-    for base in ("五庁有効ファミリ", "五庁失効ファミリ", "その他ファミリ"):
-        dynamic_name = family_output_labels_result.get(base, base)
-        _col_widths[dynamic_name] = 30
-
-    preview_cols = list(selected_fields_display)
-
-    # column_config で全列を統一幅に設定
-    col_config_dict = {}
-    for col_name in preview_cols:
-        col_config_dict[col_name] = column_config.Column(width="small")
-
-    st.dataframe(df_out[preview_cols], column_config=col_config_dict, width='stretch', height=420)
-
-    # ---- Excel ダウンロード ----
+def _build_xlsx_bytes(
+    df_out: pd.DataFrame,
+    input_pub_link_map: dict,
+    col_widths: dict,
+) -> bytes:
+    """Cover シートと List シートを持つ Excel ブックを組み立てて bytes を返す。"""
     xlsx_buf = io.BytesIO()
     workbook = xlsxwriter.Workbook(xlsx_buf, {'in_memory': True})
 
@@ -2590,7 +2592,7 @@ if "result_rows" in st.session_state:
     pdf_col_idx = cols.index("PDFリンク") if "PDFリンク" in cols else None
     pub_col_idx = cols.index("公報番号") if "公報番号" in cols else None
     for ci, cname in enumerate(cols):
-        worksheet.set_column(ci, ci, _col_widths.get(str(cname), 10))
+        worksheet.set_column(ci, ci, col_widths.get(str(cname), 10))
 
     # 先頭行を固定（Freeze panes）
     worksheet.freeze_panes(1, 0)
@@ -2650,19 +2652,111 @@ if "result_rows" in st.session_state:
     workbook.close()
     xlsx_buf.seek(0)
     xlsx_buf = _convert_twocell_to_onecell(xlsx_buf)
+    return xlsx_buf.getvalue()
+
+
+def _get_export_bytes(
+    df_out: pd.DataFrame,
+    input_pub_link_map: dict,
+    col_widths: dict,
+) -> tuple[bytes, bytes]:
+    """Excel/CSV のバイト列を session_state にメモ化して返す。
+
+    再実行のたびに画像埋め込みと zip 再圧縮が走るのを避ける。
+    """
+    csv_text = df_out.to_csv(index=False)
+    digest = hashlib.sha256()
+    digest.update(csv_text.encode("utf-8"))
+    digest.update(repr(sorted(input_pub_link_map.items())).encode("utf-8"))
+    digest.update(repr(list(df_out.columns)).encode("utf-8"))
+    key = digest.hexdigest()
+
+    cached = st.session_state.get("_export_cache")
+    if isinstance(cached, tuple) and len(cached) == 3 and cached[0] == key:
+        return cached[1], cached[2]
+
+    xlsx_bytes = _build_xlsx_bytes(df_out, input_pub_link_map, col_widths)
+    csv_bytes = csv_text.encode("utf-8-sig")
+    st.session_state["_export_cache"] = (key, xlsx_bytes, csv_bytes)
+    return xlsx_bytes, csv_bytes
+
+
+# ================================================================
+# ⑥ 結果表示・ダウンロード
+# ================================================================
+if "result_rows" in st.session_state:
+    rows = st.session_state["result_rows"]
+    selected_fields = st.session_state.get("selected_fields", OUTPUT_FIELDS)
+    family_output_labels_result = st.session_state.get(
+        "family_output_labels",
+        _build_family_output_labels(DEFAULT_FAMILY_COUNTRIES),
+    )
+    if not isinstance(family_output_labels_result, dict):
+        family_output_labels_result = _build_family_output_labels(DEFAULT_FAMILY_COUNTRIES)
+    selected_fields_display = [
+        family_output_labels_result.get(col, col)
+        for col in selected_fields
+    ]
+    input_pub_link_map = st.session_state.get("input_pub_link_map", {})
+    if not isinstance(input_pub_link_map, dict):
+        input_pub_link_map = {}
+
+    st.header("4. 結果")
+
+    dated_base_name = f"{time.strftime('%Y%m%d')}_特許データファイル"
+
+    df_out = pd.DataFrame(rows)
+    for col in selected_fields:
+        if col not in df_out.columns:
+            df_out[col] = ""
+    df_out = df_out[selected_fields]
+    df_out = df_out.rename(columns={
+        src: dst
+        for src, dst in family_output_labels_result.items()
+        if src in df_out.columns and src != dst
+    })
+    df_out = df_out[selected_fields_display]
+
+    # 列幅定義（画面表示・Excel出力で共用）
+    _col_widths = {
+        "国コード": 8, "国名コード": 8, "ステータス": 8,
+        "ファミリ番号": 12,
+        "公報番号": 16, "公開番号": 16, "登録番号": 16, "出願番号": 16,
+        "分類コード": 14, "ランク": 14, "その他": 14, "OTHER": 14, "MEMO1": 14, "MEMO2": 14,
+        "公開日": 11, "出願日": 11, "登録日": 11,
+        "出願人/権利者": 30, "特許分類": 30, "優先権情報": 30,
+        "五庁有効ファミリ": 30, "五庁失効ファミリ": 30, "その他ファミリ": 30,
+        "DWPIファミリ": 30, "発明者": 20,
+        "PDFリンク": 5,
+        "タイトル": 36, "DWPIタイトル": 36, "抄録": 36,
+        "DWPI抄録（新規性）": 36, "DWPI抄録（優位性）": 36, "DWPI抄録（用途）": 36,
+        "請求項1": 36, "独立請求項": 36, "全請求項": 36,
+    }
+    for base in ("五庁有効ファミリ", "五庁失効ファミリ", "その他ファミリ"):
+        dynamic_name = family_output_labels_result.get(base, base)
+        _col_widths[dynamic_name] = 30
+
+    preview_cols = list(selected_fields_display)
+
+    # column_config で全列を統一幅に設定
+    col_config_dict = {}
+    for col_name in preview_cols:
+        col_config_dict[col_name] = column_config.Column(width="small")
+
+    st.dataframe(df_out[preview_cols], column_config=col_config_dict, width='stretch', height=420)
+
+    xlsx_bytes, csv_bytes = _get_export_bytes(df_out, input_pub_link_map, _col_widths)
+
     st.download_button(
         label="⬇️ Excel ダウンロード",
-        data=xlsx_buf.getvalue(),
+        data=xlsx_bytes,
         file_name=f"{dated_base_name}.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
 
-    # ---- CSV ダウンロード ----
-    csv_buf = io.StringIO()
-    df_out.to_csv(csv_buf, index=False, encoding="utf-8-sig")
     st.download_button(
         label="⬇️ CSV ダウンロード",
-        data=csv_buf.getvalue().encode("utf-8-sig"),
+        data=csv_bytes,
         file_name=f"{dated_base_name}.csv",
         mime="text/csv",
     )

@@ -3,6 +3,10 @@
         "/^cd \"c:\\\\Users\\\\U0144480\\\\OneDrive - Clarivate Analytics\\\\Documents\\\\01_Spot\\\\Active\\\\py\\\\list_creation2\" ; python _debug_claims\\.py$/": {
             "approve": true,
             "matchCommandLine": true
+        },
+        "/^python -m py_compile streamlit_app\\.py; echo \"exit=\\$LASTEXITCODE\"$/": {
+            "approve": true,
+            "matchCommandLine": true
         }
     }
 }
