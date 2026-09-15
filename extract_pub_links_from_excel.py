@@ -12,11 +12,15 @@ from openpyxl import load_workbook
 
 
 HEADER_CANDIDATES = ["公報番号", "PUBLICATION NUMBER", "PUBLICATION_NUMBER"]
+PDF_HEADER_CANDIDATES = ["PDFリンク", "PDF コピー", "PDF copy"]
 HYPERLINK_FORMULA_RE = re.compile(r'^\s*(?:=)?\s*HYPERLINK\(\s*"([^"]+)"', re.IGNORECASE)
 
 NS_MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 NS_DOC_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 NS_PKG_REL = "http://schemas.openxmlformats.org/package/2006/relationships"
+NS_XDR = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
+NS_DRAWING = "http://schemas.openxmlformats.org/drawingml/2006/main"
+REL_TYPE_DRAWING = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing"
 
 
 def _normalize_header(value) -> str:
@@ -25,13 +29,17 @@ def _normalize_header(value) -> str:
     return str(value).strip().upper().replace("_", " ")
 
 
-def _find_pub_column(ws, header_row: int) -> Optional[int]:
-    normalized_candidates = {_normalize_header(x) for x in HEADER_CANDIDATES}
+def _find_header_column(ws, header_row: int, candidates: list[str]) -> Optional[int]:
+    normalized_candidates = {_normalize_header(x) for x in candidates}
     for col in range(1, ws.max_column + 1):
         cell_val = ws.cell(row=header_row, column=col).value
         if _normalize_header(cell_val) in normalized_candidates:
             return col
     return None
+
+
+def _find_pub_column(ws, header_row: int) -> Optional[int]:
+    return _find_header_column(ws, header_row, HEADER_CANDIDATES)
 
 
 def _col_letters_to_index(letters: str) -> int:
@@ -149,11 +157,103 @@ def _load_sheet_hyperlinks(zf: zipfile.ZipFile, sheet_path: str) -> dict[tuple[i
     return out
 
 
+def _resolve_part_path(base_dir: str, target: str) -> str:
+    t = (target or "").strip()
+    if not t:
+        return ""
+    if t.startswith("/"):
+        return t.lstrip("/")
+    return posixpath.normpath(posixpath.join(base_dir, t))
+
+
+def _read_part_rels(zf: zipfile.ZipFile, part_path: str) -> dict[str, str]:
+    rel_path = posixpath.join(
+        posixpath.dirname(part_path),
+        "_rels",
+        posixpath.basename(part_path) + ".rels",
+    )
+    if rel_path not in zf.namelist():
+        return {}
+    rel_root = ET.fromstring(zf.read(rel_path))
+    out: dict[str, str] = {}
+    for rel in rel_root.findall(f".//{{{NS_PKG_REL}}}Relationship"):
+        rid = rel.get("Id") or ""
+        target = (rel.get("Target") or "").strip()
+        if rid and target:
+            out[rid] = target
+    return out
+
+
+def _load_drawing_hyperlinks(zf: zipfile.ZipFile, sheet_path: str) -> dict[tuple[int, int], str]:
+    """図形（画像）に埋め込まれたハイパーリンクを (行, 列) の1始まり座標で返す。
+
+    PDFアイコンのようにセル値ではなく描画オブジェクト側にリンクが持たれる
+    ケースを拾うため、drawing パートを直接解析する。
+    """
+    sheet_dir = posixpath.dirname(sheet_path)
+    sheet_rels_raw_path = posixpath.join(
+        sheet_dir, "_rels", posixpath.basename(sheet_path) + ".rels"
+    )
+    if sheet_rels_raw_path not in zf.namelist():
+        return {}
+
+    rel_root = ET.fromstring(zf.read(sheet_rels_raw_path))
+    drawing_parts = [
+        _resolve_part_path(sheet_dir, rel.get("Target") or "")
+        for rel in rel_root.findall(f".//{{{NS_PKG_REL}}}Relationship")
+        if (rel.get("Type") or "") == REL_TYPE_DRAWING
+    ]
+
+    out: dict[tuple[int, int], str] = {}
+    for drawing_path in drawing_parts:
+        if not drawing_path or drawing_path not in zf.namelist():
+            continue
+        drawing_rels = _read_part_rels(zf, drawing_path)
+        try:
+            drawing_root = ET.fromstring(zf.read(drawing_path))
+        except ET.ParseError:
+            continue
+
+        for anchor in drawing_root:
+            frm = anchor.find(f"{{{NS_XDR}}}from")
+            if frm is None:
+                continue
+            col_el = frm.find(f"{{{NS_XDR}}}col")
+            row_el = frm.find(f"{{{NS_XDR}}}row")
+            if col_el is None or row_el is None:
+                continue
+            hlink = anchor.find(f".//{{{NS_DRAWING}}}hlinkClick")
+            if hlink is None:
+                continue
+            rid = hlink.get(f"{{{NS_DOC_REL}}}id")
+            url = drawing_rels.get(rid, "").strip() if rid else ""
+            if not url:
+                continue
+            try:
+                key = (int(row_el.text) + 1, int(col_el.text) + 1)
+            except (TypeError, ValueError):
+                continue
+            out.setdefault(key, url)
+
+    return out
+
+
+def _load_drawing_hyperlinks_for_sheet(
+    input_path: str, sheet_name: Optional[str]
+) -> dict[tuple[int, int], str]:
+    try:
+        with zipfile.ZipFile(input_path, "r") as zf:
+            return _load_drawing_hyperlinks(zf, _read_sheet_path(zf, sheet_name))
+    except (zipfile.BadZipFile, KeyError, ValueError, ET.ParseError):
+        return {}
+
+
 def _xlsx_fallback_extract(input_path: str, sheet_name: Optional[str], header_row: int) -> list[dict]:
     with zipfile.ZipFile(input_path, "r") as zf:
         sheet_path = _read_sheet_path(zf, sheet_name)
         shared_strings = _load_shared_strings(zf)
         hyperlinks = _load_sheet_hyperlinks(zf, sheet_path)
+        drawing_links = _load_drawing_hyperlinks(zf, sheet_path)
         sheet_root = ET.fromstring(zf.read(sheet_path))
 
         cell_map: dict[tuple[int, int], tuple[str, str]] = {}
@@ -191,10 +291,16 @@ def _xlsx_fallback_extract(input_path: str, sheet_name: Optional[str], header_ro
 
         pub_col = None
         candidates = {_normalize_header(x) for x in HEADER_CANDIDATES}
+        pdf_candidates = {_normalize_header(x) for x in PDF_HEADER_CANDIDATES}
+        pdf_col = None
         for (r_idx, c_idx), (val, _) in cell_map.items():
-            if r_idx == header_row and _normalize_header(val) in candidates:
+            if r_idx != header_row:
+                continue
+            norm = _normalize_header(val)
+            if pub_col is None and norm in candidates:
                 pub_col = c_idx
-                break
+            if pdf_col is None and norm in pdf_candidates:
+                pdf_col = c_idx
 
         if pub_col is None:
             candidates_text = ", ".join(HEADER_CANDIDATES)
@@ -213,13 +319,39 @@ def _xlsx_fallback_extract(input_path: str, sheet_name: Optional[str], header_ro
                 if m:
                     link = m.group(1).strip()
 
+            pdf_link = ""
+            if pdf_col is not None:
+                pdf_val, pdf_formula = cell_map.get((r, pdf_col), ("", ""))
+                pdf_link = _pick_link(
+                    hyperlinks.get((r, pdf_col), ""),
+                    drawing_links.get((r, pdf_col), ""),
+                    pdf_val,
+                    pdf_formula,
+                )
+
             rows.append({
                 "row": r,
                 "公報番号": val,
                 "公報番号リンク": link,
+                "PDFリンク": pdf_link,
             })
 
         return rows
+
+
+def _pick_link(cell_link: str, drawing_link: str, value: str, formula: str = "") -> str:
+    """セル / 図形 / 数式 / 直値 の順でリンク候補を採用する。"""
+    for cand in (cell_link, drawing_link):
+        if str(cand or "").strip():
+            return str(cand).strip()
+    for text in (formula, value):
+        if isinstance(text, str) and text.strip():
+            m = HYPERLINK_FORMULA_RE.match(text)
+            if m:
+                return m.group(1).strip()
+            if text.strip().lower().startswith(("http://", "https://")):
+                return text.strip()
+    return ""
 
 
 def _extract_link_from_cell(cell) -> str:
@@ -250,16 +382,34 @@ def extract_pub_links(input_path: str, sheet_name: Optional[str], header_row: in
             candidates_text = ", ".join(HEADER_CANDIDATES)
             raise ValueError(f"公報番号列が見つかりませんでした。候補: {candidates_text}")
 
+        pdf_col = _find_header_column(ws, header_row, PDF_HEADER_CANDIDATES)
+        drawing_links = (
+            _load_drawing_hyperlinks_for_sheet(input_path, ws.title)
+            if pdf_col is not None
+            else {}
+        )
+
         rows: list[dict] = []
         for r in range(header_row + 1, ws.max_row + 1):
             cell = ws.cell(row=r, column=pub_col)
             pub_val = "" if cell.value is None else str(cell.value).strip()
             link = _extract_link_from_cell(cell)
+
+            pdf_link = ""
+            if pdf_col is not None:
+                pdf_cell = ws.cell(row=r, column=pdf_col)
+                pdf_link = _pick_link(
+                    _extract_link_from_cell(pdf_cell),
+                    drawing_links.get((r, pdf_col), ""),
+                    "" if pdf_cell.value is None else str(pdf_cell.value),
+                )
+
             rows.append(
                 {
                     "row": r,
                     "公報番号": pub_val,
                     "公報番号リンク": link,
+                    "PDFリンク": pdf_link,
                 }
             )
         return rows
@@ -269,7 +419,7 @@ def extract_pub_links(input_path: str, sheet_name: Optional[str], header_row: in
 
 def write_csv(path: str, rows: list[dict]) -> None:
     with open(path, "w", newline="", encoding="utf-8-sig") as f:
-        writer = csv.DictWriter(f, fieldnames=["row", "公報番号", "公報番号リンク"])
+        writer = csv.DictWriter(f, fieldnames=["row", "公報番号", "公報番号リンク", "PDFリンク"])
         writer.writeheader()
         writer.writerows(rows)
 
@@ -307,7 +457,8 @@ def main() -> int:
         write_csv(args.out, rows)
 
     link_count = sum(1 for x in rows if x.get("公報番号リンク"))
-    print(f"done: rows={len(rows)} links={link_count} out={args.out}")
+    pdf_count = sum(1 for x in rows if x.get("PDFリンク"))
+    print(f"done: rows={len(rows)} links={link_count} pdf_links={pdf_count} out={args.out}")
     return 0
 
 

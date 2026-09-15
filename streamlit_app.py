@@ -25,6 +25,7 @@ from constants import (
     DISABLED_OPTIONAL_FIELDS,
     FAMILY_COUNTRY_OPTIONS,
     FIELD_ORDER_DISPLAY,
+    INPUT_FIELD_CANDIDATES,
     OPTIONAL_CHECKBOX_LABELS,
     OPTIONAL_FIELD_DEFAULTS,
     REQUIRED_FIELDS_DISPLAY,
@@ -43,7 +44,7 @@ from pipeline import (
     supplement_dsi_for_rows,
     supplement_jp_registered_author_abstracts,
 )
-from text_utils import extract_publication_numbers
+from text_utils import extract_publication_numbers, norm_col_name
 
 logger = logging.getLogger(__name__)
 
@@ -54,24 +55,27 @@ API_KEY_ENV = patent_core.API_KEY_ENV
 # ================================================================
 # 入力ファイルの読み込み
 # ================================================================
-def _extract_pub_links_from_excel_bytes(
+def _extract_links_from_excel_bytes(
     file_bytes: bytes,
     file_name: str,
     source_df: pd.DataFrame,
     publication_col: str,
-) -> dict[str, str]:
-    """入力Excelの公報番号セルに埋め込まれたリンクを抽出して pub->url へ変換する。"""
+) -> tuple[dict[str, str], dict[str, str]]:
+    """入力Excelから公報番号リンクとPDFリンクを抽出し pub->url へ変換する。
+
+    PDFリンクはセルではなく画像オブジェクトに埋め込まれている場合がある。
+    """
     name_lower = str(file_name or "").lower()
     if not (name_lower.endswith(".xlsx") or name_lower.endswith(".xlsm")):
-        return {}
+        return {}, {}
 
     if publication_col not in source_df.columns:
-        return {}
+        return {}, {}
 
     allowed_pubnums, _ = extract_publication_numbers(source_df[publication_col])
     allowed_set = set(allowed_pubnums)
     if not allowed_set:
-        return {}
+        return {}, {}
 
     tmp_path = None
     try:
@@ -81,22 +85,59 @@ def _extract_pub_links_from_excel_bytes(
             tmp_path = tmp.name
 
         rows = extract_pub_links_from_excel.extract_pub_links(tmp_path, sheet_name=None, header_row=1)
-        out: dict[str, str] = {}
+        pub_map: dict[str, str] = {}
+        pdf_map: dict[str, str] = {}
         for rec in rows:
             link = str(rec.get("公報番号リンク", "")).strip()
-            if not link:
+            pdf_link = str(rec.get("PDFリンク", "")).strip()
+            if not link and not pdf_link:
                 continue
             pubs, _ = extract_publication_numbers(pd.Series([rec.get("公報番号", "")]))
             for p in pubs:
-                if p in allowed_set and p not in out:
-                    out[p] = link
-        return out
+                if p not in allowed_set:
+                    continue
+                if link and p not in pub_map:
+                    pub_map[p] = link
+                if pdf_link and p not in pdf_map:
+                    pdf_map[p] = pdf_link
+        return pub_map, pdf_map
     finally:
         if tmp_path and os.path.exists(tmp_path):
             try:
                 os.remove(tmp_path)
             except OSError:
                 pass
+
+
+def _apply_pdf_links_to_df(
+    df: pd.DataFrame, publication_col: str, pdf_link_map: dict[str, str]
+) -> pd.DataFrame:
+    """抽出したPDFリンクを入力DataFrameのPDFリンク列へ書き戻す。"""
+    if not pdf_link_map:
+        return df
+
+    candidates = INPUT_FIELD_CANDIDATES.get("PDFリンク", ["PDFリンク"])
+    norm_idx = {norm_col_name(c): c for c in df.columns}
+    pdf_col = None
+    for cand in candidates:
+        actual = norm_idx.get(norm_col_name(cand))
+        if actual:
+            pdf_col = actual
+            break
+    if pdf_col is None:
+        pdf_col = "PDFリンク"
+
+    def _lookup(value) -> str:
+        pubs, _ = extract_publication_numbers(pd.Series([value]))
+        for p in pubs:
+            url = pdf_link_map.get(p, "")
+            if url:
+                return url
+        return ""
+
+    df = df.copy()
+    df[pdf_col] = df[publication_col].map(_lookup)
+    return df
 
 
 @st.cache_data(show_spinner=False)
@@ -110,6 +151,7 @@ def _load_input(file_bytes: bytes, file_name: str) -> dict:
         "pub_numbers": [],
         "invalid_samples": [],
         "pub_link_map": {},
+        "pdf_link_map": {},
         "total_count": 0,
         "filtered_count": 0,
         "link_error": "",
@@ -172,11 +214,16 @@ def _load_input(file_bytes: bytes, file_name: str) -> dict:
         return result
 
     try:
-        result["pub_link_map"] = _extract_pub_links_from_excel_bytes(
+        pub_link_map, pdf_link_map = _extract_links_from_excel_bytes(
             file_bytes, file_name, source_df, target_col
         )
+        result["pub_link_map"] = pub_link_map
+        result["pdf_link_map"] = pdf_link_map
+        if pdf_link_map:
+            result["df"] = _apply_pdf_links_to_df(result["df"], target_col, pdf_link_map)
     except Exception as e:
         result["pub_link_map"] = {}
+        result["pdf_link_map"] = {}
         result["link_error"] = str(e)
 
     return result
@@ -296,6 +343,8 @@ if uploaded is not None:
         st.session_state["input_pub_link_map"] = input_pub_link_map
         if input_pub_link_map:
             st.info(f"公報番号リンクを {len(input_pub_link_map)} 件抽出しました")
+        if loaded["pdf_link_map"]:
+            st.info(f"PDFリンクを {len(loaded['pdf_link_map'])} 件抽出しました")
         with st.expander("読み込んだ公報番号（先頭20件）"):
             st.write(pub_numbers[:20])
         if invalid_samples:
