@@ -321,6 +321,7 @@ if st.session_state.get("_upload_id") != _current_upload_id:
         "result_rows",
         "selected_fields",
         "family_output_labels",
+        "input_covered_fields",
         "source_df",
         "target_col",
         "input_pub_link_map",
@@ -458,7 +459,7 @@ elif not pub_numbers:
 # ================================================================
 if run_btn and pub_numbers and api_key_input:
     # 失敗時に前回結果が今回の結果として残らないよう、先に破棄する
-    for _k in ("result_rows", "selected_fields", "family_output_labels", "_export_cache"):
+    for _k in ("result_rows", "selected_fields", "family_output_labels", "input_covered_fields", "_export_cache"):
         st.session_state.pop(_k, None)
     try:
         input_df = st.session_state.get("source_df")
@@ -474,15 +475,6 @@ if run_btn and pub_numbers and api_key_input:
             resolved_input_cols=resolved_input_cols,
             use_input_priority=use_input_priority,
         )
-
-        if use_input_priority and input_covered_fields:
-            covered_preview = sorted(input_covered_fields)
-            st.info(
-                "入力列で充足されるため API 取得を抑止した項目: "
-                f"{len(input_covered_fields)} 件"
-            )
-            with st.expander("API取得抑止項目の一覧"):
-                st.write(covered_preview)
 
         with st.spinner("処理中..."):
             include_dwpi_abstract = any(
@@ -522,6 +514,9 @@ if run_btn and pub_numbers and api_key_input:
         st.session_state["result_rows"] = rows
         st.session_state["selected_fields"] = selected_fields
         st.session_state["family_output_labels"] = family_output_labels
+        st.session_state["input_covered_fields"] = (
+            sorted(input_covered_fields) if use_input_priority else []
+        )
         st.success(f"✅ 処理完了: {len(rows)} 行")
 
     except Exception as e:
@@ -550,6 +545,15 @@ if "result_rows" in st.session_state:
         input_pub_link_map = {}
 
     st.header("4. 結果")
+
+    covered_fields = st.session_state.get("input_covered_fields") or []
+    if covered_fields:
+        st.info(
+            "入力列で充足されるため API 取得を抑止した項目: "
+            f"{len(covered_fields)} 件"
+        )
+        with st.expander("API取得抑止項目の一覧"):
+            st.write(covered_fields)
 
     dated_base_name = f"{time.strftime('%Y%m%d')}_特許データファイル"
 
