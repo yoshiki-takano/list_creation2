@@ -128,6 +128,34 @@ def _build_search_payload(field: str, values: list[str], fields: list[str]) -> d
     }
 
 
+def _search_all_pages(
+    session: requests.Session,
+    hdr: dict[str, str],
+    payload: dict[str, Any],
+    label: str,
+) -> list[dict[str, Any]]:
+    """LIMIT 件に達する間 OFFSET を進めて全件取得する。"""
+    out: list[dict[str, Any]] = []
+    limit = int(payload.get("LIMIT", 1000))
+    offset = 0
+    while True:
+        j = _post_with_retry(
+            session=session,
+            url=SEARCH_API_URL,
+            hdr=hdr,
+            payload={**payload, "OFFSET": offset},
+            label=label,
+        )
+        docs = j.get("result", []) or []
+        if not isinstance(docs, list):
+            break
+        out.extend(docs)
+        if len(docs) < limit:
+            break
+        offset += limit
+    return out
+
+
 def search_in_string_mode(
     session: requests.Session,
     api_key: str,
@@ -145,16 +173,11 @@ def search_in_string_mode(
     for i in range(0, len(values), batch_size):
         chunk = values[i:i + batch_size]
         payload = _build_search_payload(field=field, values=chunk, fields=fields)
-        j = _post_with_retry(
-            session=session,
-            url=SEARCH_API_URL,
-            hdr=hdr,
-            payload=payload,
-            label=f"SEARCH {field} batch {i // batch_size + 1}",
+        out.extend(
+            _search_all_pages(
+                session, hdr, payload, f"SEARCH {field} batch {i // batch_size + 1}"
+            )
         )
-        docs = j.get("result", []) or []
-        if isinstance(docs, list):
-            out.extend(docs)
     return out
 
 
@@ -181,16 +204,10 @@ def search_in_string_mode_tolerant(
 
         payload = _build_search_payload(field=field, values=chunk, fields=fields)
         try:
-            j = _post_with_retry(
-                session=session,
-                url=SEARCH_API_URL,
-                hdr=hdr,
-                payload=payload,
-                label=f"SEARCH {field} tolerant size={len(chunk)}",
+            part = _search_all_pages(
+                session, hdr, payload, f"SEARCH {field} tolerant size={len(chunk)}"
             )
-            part = j.get("result", []) or []
-            if isinstance(part, list):
-                docs.extend(part)
+            docs.extend(part)
             return
         except RuntimeError as e:
             msg = str(e)

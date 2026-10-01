@@ -118,9 +118,19 @@ def _search_dwpi_publication_numbers_batch(
     accessions: list[str],
 ) -> list[dict[str, Any]]:
     payload = _build_payload(accessions)
-    data = _post_with_retry(session, _headers(api_key), payload)
-    docs = data.get("result", []) if isinstance(data, dict) else []
-    return docs if isinstance(docs, list) else []
+    limit = int(payload["LIMIT"])
+    out: list[dict[str, Any]] = []
+    offset = 0
+    while True:
+        data = _post_with_retry(session, _headers(api_key), {**payload, "OFFSET": offset})
+        docs = data.get("result", []) if isinstance(data, dict) else []
+        if not isinstance(docs, list):
+            break
+        out.extend(docs)
+        if len(docs) < limit:
+            break
+        offset += limit
+    return out
 
 
 def fetch_dwpi_publication_numbers(dwpi_accessions: list[str], api_key: str) -> list[dict[str, Any]]:

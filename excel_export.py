@@ -14,6 +14,9 @@ ASSET_DIR = os.path.dirname(os.path.abspath(__file__))
 LOGO_FILE_NAME = "Clarivate-Logo-RGB_Horizontal-composition_Color7.png"
 PDF_ICON_FILE_NAME = "pdf_icon.png"
 
+EXCEL_CELL_LIMIT = 32767
+TRUNCATION_NOTE = "＜文字数が切り詰められました＞"
+
 XDR_NS = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
 A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
 R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -202,6 +205,8 @@ def build_xlsx_bytes(
             except (TypeError, ValueError):
                 is_na = False
             val = "" if is_na else str(raw)
+            if len(val) > EXCEL_CELL_LIMIT:
+                val = val[:EXCEL_CELL_LIMIT - len(TRUNCATION_NOTE)] + TRUNCATION_NOTE
 
             if pub_col_idx is not None and ci == pub_col_idx:
                 pub_key = val.strip().upper()
@@ -209,7 +214,7 @@ def build_xlsx_bytes(
                 if pub_url.lower().startswith(("http://", "https://")):
                     worksheet.write_url(ri, ci, pub_url, fmt_pub_link, val)
                 else:
-                    worksheet.write(ri, ci, val, fmt_body)
+                    worksheet.write_string(ri, ci, val, fmt_body)
                 continue
 
             if pdf_col_idx is not None and ci == pdf_col_idx:
@@ -231,9 +236,10 @@ def build_xlsx_bytes(
                         # アイコン未配置時は「📄」テキストリンク
                         worksheet.write_url(ri, ci, url, fmt_pdf_fallback, "📄")
                 else:
-                    worksheet.write(ri, ci, val, fmt_body)
+                    worksheet.write_string(ri, ci, val, fmt_body)
             else:
-                worksheet.write(ri, ci, val, fmt_body)
+                # write() だと "=..." が数式として保存されるため文字列に固定する
+                worksheet.write_string(ri, ci, val, fmt_body)
 
     workbook.close()
     xlsx_buf.seek(0)

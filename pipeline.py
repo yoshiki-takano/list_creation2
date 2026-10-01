@@ -164,7 +164,8 @@ def build_phase1_doc_fields(api_target_fields: set[str]) -> list[str]:
         fields.append("PUBLICATION_NUMBER")
     if "ステータス" in api_target_fields:
         fields.append("DEAD_ALIVE_STATUS")
-    if {"出願番号", "公開番号", "登録番号"} & api_target_fields:
+    # 日付・DSI は APPLICATION_NUMBER 検索で補完するため、出願番号も必要
+    if {"出願番号", "公開番号", "登録番号", "出願日", "公開日", "DSI index"} & api_target_fields:
         fields.append("APPLICATION_NUMBER")
     if "登録日" in api_target_fields:
         fields.append("GRANT_DATE")

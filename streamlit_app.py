@@ -457,6 +457,9 @@ elif not pub_numbers:
 # ⑤ 処理実行
 # ================================================================
 if run_btn and pub_numbers and api_key_input:
+    # 失敗時に前回結果が今回の結果として残らないよう、先に破棄する
+    for _k in ("result_rows", "selected_fields", "family_output_labels", "_export_cache"):
+        st.session_state.pop(_k, None)
     try:
         input_df = st.session_state.get("source_df")
         input_pub_col = st.session_state.get("target_col")

@@ -277,7 +277,7 @@ def fetch_publication_docs_tolerant(
     fields: list[str],
     api_key: str,
 ) -> tuple[list[dict], list[str]]:
-    """PUBLICATION_NUMBER検索で400が混ざっても、問題値を隔離して処理継続する。"""
+    """PUBLICATION_NUMBER検索で400/504等が混ざっても、問題値を隔離して処理継続する。"""
     docs: list[dict] = []
     bad_values: list[str] = []
 
@@ -289,14 +289,17 @@ def fetch_publication_docs_tolerant(
             return
         except requests.HTTPError as e:
             status = getattr(e.response, "status_code", None)
-            if status != 400:
+            if status not in SPLITTABLE_STATUS:
                 raise
-            if len(chunk) == 1:
-                bad_values.append(chunk[0])
-                return
-            mid = len(chunk) // 2
-            _fetch_chunk(chunk[:mid])
-            _fetch_chunk(chunk[mid:])
+        except requests.RequestException:
+            pass
+
+        if len(chunk) == 1:
+            bad_values.append(chunk[0])
+            return
+        mid = len(chunk) // 2
+        _fetch_chunk(chunk[:mid])
+        _fetch_chunk(chunk[mid:])
 
     # 大きすぎる再帰を避けるため、先に80件単位で分割してから隔離処理
     for i in range(0, len(values), BATCH_SIZE):

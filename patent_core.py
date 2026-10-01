@@ -137,6 +137,10 @@ def _norm_number(num: str) -> str:
     if not num:
         return ""
     s = str(num).strip()
+    # 範囲（例: "17-18"）は呼び出し側で展開するため保持する
+    rng = re.fullmatch(r"(\d+)\s*-\s*(\d+)", s)
+    if rng:
+        return f"{int(rng.group(1))}-{int(rng.group(2))}"
     # id 等から末尾の数字列を抽出
     m = re.search(r"(\d+)$", s)
     if m:
@@ -1153,11 +1157,14 @@ def pick_all_claims_en(claims_container: dict, prefer: str = "orig") -> list[str
     """
     if claims_container is None:
         return []
-    src = (claims_container.get(prefer)
-           or claims_container.get("orig")
-           or claims_container.get("mat")
-           or {})
-    arr = src.get("en") or src.get("EN") or []
+    # 英語を持つ最初のコンテナを採用する（orig に英語がなければ mat へ進む）
+    arr = []
+    for key in OrderedDict.fromkeys((prefer, "orig", "mat")):
+        src = claims_container.get(key)
+        if isinstance(src, dict):
+            arr = src.get("en") or src.get("EN") or []
+            if arr:
+                break
     out: list[str] = []
     for item in arr:
         s = str(item).strip()

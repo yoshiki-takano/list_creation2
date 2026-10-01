@@ -376,7 +376,8 @@ def extract_pub_links(input_path: str, sheet_name: Optional[str], header_row: in
         raise
 
     try:
-        ws = wb[sheet_name] if sheet_name else wb.active
+        # 入力データ読み込み(pandas の既定=先頭シート)と対象を揃える
+        ws = wb[sheet_name] if sheet_name else wb.worksheets[0]
         pub_col = _find_pub_column(ws, header_row)
         if pub_col is None:
             candidates_text = ", ".join(HEADER_CANDIDATES)
@@ -434,7 +435,7 @@ def main() -> int:
         description="Excelの公報番号列に埋め込まれたリンクを抽出します。"
     )
     parser.add_argument("--in", dest="input_path", required=True, help="入力Excelファイルパス")
-    parser.add_argument("--sheet", default=None, help="対象シート名（省略時はアクティブシート）")
+    parser.add_argument("--sheet", default=None, help="対象シート名（省略時は先頭シート）")
     parser.add_argument("--header-row", type=int, default=1, help="ヘッダー行番号（1始まり）")
     parser.add_argument("--out", default="pub_links.csv", help="出力ファイルパス")
     parser.add_argument(
