@@ -77,12 +77,13 @@ def _extract_links_from_excel_bytes(
     if not allowed_set:
         return {}, {}
 
-    tmp_path = None
-    try:
-        suffix = ".xlsm" if name_lower.endswith(".xlsm") else ".xlsx"
-        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-            tmp.write(file_bytes)
-            tmp_path = tmp.name
+    suffix = ".xlsm" if name_lower.endswith(".xlsm") else ".xlsx"
+    # 呼び出しごとに専用の一時フォルダを作成し、同時アクセス間でファイルが混在しないようにする。
+    # ファイル名はユーザー入力を使わず固定にする。
+    with tempfile.TemporaryDirectory(prefix="plc_") as tmp_dir:
+        tmp_path = os.path.join(tmp_dir, f"input{suffix}")
+        with open(tmp_path, "wb") as f:
+            f.write(file_bytes)
 
         rows = extract_pub_links_from_excel.extract_pub_links(tmp_path, sheet_name=None, header_row=1)
         pub_map: dict[str, str] = {}
@@ -101,12 +102,6 @@ def _extract_links_from_excel_bytes(
                 if pdf_link and p not in pdf_map:
                     pdf_map[p] = pdf_link
         return pub_map, pdf_map
-    finally:
-        if tmp_path and os.path.exists(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
 
 
 def _apply_pdf_links_to_df(
@@ -136,11 +131,18 @@ def _apply_pdf_links_to_df(
         return ""
 
     df = df.copy()
-    df[pdf_col] = df[publication_col].map(_lookup)
+    looked_up = df[publication_col].map(_lookup)
+    if pdf_col in df.columns:
+        # 抽出できなかった行は入力ファイル側の既存値を保持する
+        existing = df[pdf_col].fillna("").astype(str)
+        df[pdf_col] = looked_up.where(looked_up != "", existing)
+    else:
+        df[pdf_col] = looked_up
     return df
 
 
-@st.cache_data(show_spinner=False)
+# 全ユーザー共有のキャッシュのため、期限と件数の上限を設けてメモリ増加を抑える。
+@st.cache_data(show_spinner=False, ttl=24 * 3600, max_entries=20)
 def _load_input(file_bytes: bytes, file_name: str) -> dict:
     """アップロードファイルを解析する。UI描画に必要な件数等も戻り値に含める。"""
     result: dict = {
@@ -271,12 +273,19 @@ st.title("📄 Patent List Creator")
 # ① API キー入力
 # ================================================================
 st.sidebar.header("設定")
+# 環境変数のキーはブラウザへ送らず、サーバー側でのみフォールバックとして使う。
+_env_api_key = os.environ.get(API_KEY_ENV, "").strip()
 api_key_input = st.sidebar.text_input(
     "API Key",
-    value=os.environ.get(API_KEY_ENV, ""),
+    value="",
     type="password",
-    help=f"環境変数 {API_KEY_ENV} の値が自動入力されます",
-)
+    placeholder="サーバー設定のキーを使用" if _env_api_key else "",
+    help=f"未入力の場合は、サーバーの環境変数 {API_KEY_ENV} を使用します。",
+).strip() or _env_api_key
+
+
+def _mask_secret(text: str, secret: str) -> str:
+    return text.replace(secret, "***") if secret else text
 
 selected_family_countries = st.sidebar.multiselect(
     "有効/失効ファミリ対象国",
@@ -304,6 +313,21 @@ uploaded = st.file_uploader(
 pub_numbers: list[str] = []
 source_df = pd.DataFrame()
 target_col = None
+
+# アップロードが変わったら、前回ファイル由来の状態と結果を破棄する。
+_current_upload_id = uploaded.file_id if uploaded is not None else None
+if st.session_state.get("_upload_id") != _current_upload_id:
+    for _k in (
+        "result_rows",
+        "selected_fields",
+        "family_output_labels",
+        "source_df",
+        "target_col",
+        "input_pub_link_map",
+        "_export_cache",
+    ):
+        st.session_state.pop(_k, None)
+    st.session_state["_upload_id"] = _current_upload_id
 
 if uploaded is not None:
     loaded = _load_input(uploaded.getvalue(), uploaded.name)
@@ -499,7 +523,7 @@ if run_btn and pub_numbers and api_key_input:
 
     except Exception as e:
         logger.exception("パイプライン実行中にエラーが発生しました")
-        st.error(f"エラーが発生しました: {e}")
+        st.error(f"エラーが発生しました: {_mask_secret(str(e), api_key_input)}")
 
 
 # ================================================================
