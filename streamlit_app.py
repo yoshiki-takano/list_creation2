@@ -261,7 +261,7 @@ def _get_export_bytes(
 # ページ設定
 # ================================================================
 st.set_page_config(
-    page_title="Patent List Creator",
+    page_title="納品リスト作成アプリ",
     page_icon="📄",
     layout="wide",
 )
