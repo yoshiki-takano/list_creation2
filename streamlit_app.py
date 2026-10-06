@@ -567,7 +567,7 @@ if "result_rows" in st.session_state:
     st.caption(" → ".join(jp_substitution.PRIORITY[jp_priority]))
     jp_csv = st.file_uploader("日本語データ（JP-NET CSV）", type=["csv"], key="jp_csv")
     st.info(
-        "必要に応じてJP-NETから、以下の情報を含むCSV形式でダウンロードしてください。（作成モード:タイプ3,番号形式:英数,コード:コード）\n\n"
+        "必要に応じてJP-NETから、以下の情報を含むCSV形式でダウンロードしてください。（作成モード:タイプ3、番号形式:英数、コード:コード）\n\n"
         "**番号照合に必要な列**：「公報種別」と「公報番号」（必須）。公開・登録・公告など公報ごとに照合します。"
         "WOは「国際公開番号」でも照合します。\n\n"
         "**置換用の列**：発明（考案）名称、出願人、出願人（審）、権利者（審）、発明（考案）者、要約、"
