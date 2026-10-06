@@ -106,6 +106,23 @@ def compute_api_target_fields(
     return api_target, input_covered
 
 
+_INPUT_STATUS_MAP = {
+    "ALIVE": "有効",
+    "INDETERMINATE": "有効",
+    "DEAD": "失効",
+}
+
+
+def _normalize_input_status(value: str) -> str:
+    """入力のステータス値(Alive/Indeterminate/Dead 等)を 有効/失効 に揃える。未知の値はそのまま返す。"""
+    key = value.strip().upper()
+    if key in _INPUT_STATUS_MAP:
+        return _INPUT_STATUS_MAP[key]
+    if key in ("A", "I", "D"):
+        return patent_core.map_status(key)
+    return value
+
+
 def apply_input_overrides(
     rows: list[dict],
     input_record_map: dict[str, dict],
@@ -127,7 +144,8 @@ def apply_input_overrides(
                 continue
             value = src.get(src_col)
             if pd.notna(value) and str(value).strip() != "":
-                row[field] = str(value).strip()
+                text = str(value).strip()
+                row[field] = _normalize_input_status(text) if field == "ステータス" else text
     return rows
 
 
