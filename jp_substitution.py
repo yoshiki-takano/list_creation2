@@ -33,9 +33,14 @@ def nfkc(s) -> str:
     return unicodedata.normalize("NFKC", str(s)).strip()
 
 
+def _col_key(name) -> str:
+    return re.sub(r"\s+", "", nfkc(name))
+
+
 def find_col(columns, name):
-    target = nfkc(name)
-    return next((c for c in columns if nfkc(c) == target), None)
+    # JP-NET headers may contain stray spaces, e.g. "出願人 （審）"
+    target = _col_key(name)
+    return next((c for c in columns if _col_key(c) == target), None)
 
 
 def read_csv(data: bytes) -> pd.DataFrame:
@@ -58,6 +63,9 @@ def parse_pubno(value):
     if country == "WO":
         return "wo", "WO" + digits
     if kind.startswith("B"):
+        # 10 digits = 4-digit-year examined publication (公告); otherwise registration number
+        if len(digits) == 10:
+            return "kokoku", digits
         return "reg", str(int(digits))
     if len(digits) in (7, 8):
         # Pre-2000 era format: yy + 6-digit serial (Heisei yy<=12, Showa otherwise)
@@ -82,12 +90,27 @@ def to_status(code: str) -> str:
     return STATUS_MAP[m.group(0)] if m else ""
 
 
+def doc_key(kind: str, number: str):
+    """JP-NET の公報種別＋公報番号を parse_pubno と同じキーに変換する。"""
+    kind, number = nfkc(kind).upper(), nfkc(number).upper()
+    if number.startswith("WO"):
+        return "wo", number
+    if not number.isdigit():
+        return None
+    if kind.startswith(("B", "Y")):
+        if len(number) == 10:
+            return "kokoku", number
+        return "reg", str(int(number))
+    return "pub", number
+
+
 def build_index(df: pd.DataFrame, applicant_order):
     cols = df.columns
-    wo_col = find_col(cols, "国際公開番号")
-    pub_col = find_col(cols, "公開／公表番号")
-    reg_col = find_col(cols, "特許／実案登録番号")
+    kind_col = find_col(cols, "公報種別")
     doc_col = find_col(cols, "公報番号")
+    if not (kind_col and doc_col):
+        raise ValueError("CSVに番号照合用の列（公報種別・公報番号）がありません")
+    wo_col = find_col(cols, "国際公開番号")
     src_cols = {}
     for key, (_, csv_names, _) in FIELDS.items():
         found = [c for c in (find_col(cols, n) for n in (csv_names or applicant_order)) if c]
@@ -96,14 +119,15 @@ def build_index(df: pd.DataFrame, applicant_order):
     if not src_cols:
         raise ValueError("CSVに置換元の列（発明（考案）名称 など）がありません")
 
-    index = {"wo": {}, "pub": {}, "reg": {}}
+    index = {"wo": {}, "pub": {}, "reg": {}, "kokoku": {}}
+    wo_fallback = {}
 
     def put(kind, key, rec):
         cur = index[kind].get(key)
         if cur is None:
             index[kind][key] = rec
         else:
-            # Fill gaps from later duplicate rows (e.g. S and T rows sharing a WO number)
+            # Fill gaps from later duplicate rows of the same document
             for k, v in rec.items():
                 if not cur.get(k) and v:
                     cur[k] = v
@@ -120,18 +144,16 @@ def build_index(df: pd.DataFrame, applicant_order):
                 value = to_status(value)
             rec[key] = value
 
+        key = doc_key(row[kind_col], row[doc_col])
+        if key:
+            put(*key, dict(rec))
+        # 公表(T) rows carry the WO number; used only when no S/SP row exists for it
         wo = nfkc(row[wo_col]).upper() if wo_col else ""
-        if wo.startswith("WO"):
-            put("wo", wo, dict(rec))
-        pub = nfkc(row[pub_col]) if pub_col else ""
-        if not pub and doc_col:
-            doc = nfkc(row[doc_col])
-            pub = doc if doc.isdigit() else ""
-        if pub.isdigit():
-            put("pub", pub, dict(rec))
-        reg = nfkc(row[reg_col]) if reg_col else ""
-        if reg.isdigit():
-            put("reg", str(int(reg)), dict(rec))
+        if wo.startswith("WO") and wo not in wo_fallback:
+            wo_fallback[wo] = dict(rec)
+
+    for wo, rec in wo_fallback.items():
+        index["wo"].setdefault(wo, rec)
 
     return index, set(src_cols)
 
