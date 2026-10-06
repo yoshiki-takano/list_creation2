@@ -18,6 +18,7 @@ import streamlit as st
 from streamlit import column_config
 
 import extract_pub_links_from_excel
+import jp_substitution
 import patent_core
 from constants import (
     COLUMN_WIDTHS,
@@ -326,6 +327,7 @@ if st.session_state.get("_upload_id") != _current_upload_id:
         "target_col",
         "input_pub_link_map",
         "_export_cache",
+        "jp_sub",
     ):
         st.session_state.pop(_k, None)
     st.session_state["_upload_id"] = _current_upload_id
@@ -459,7 +461,7 @@ elif not pub_numbers:
 # ================================================================
 if run_btn and pub_numbers and api_key_input:
     # 失敗時に前回結果が今回の結果として残らないよう、先に破棄する
-    for _k in ("result_rows", "selected_fields", "family_output_labels", "input_covered_fields", "_export_cache"):
+    for _k in ("result_rows", "selected_fields", "family_output_labels", "input_covered_fields", "_export_cache", "jp_sub"):
         st.session_state.pop(_k, None)
     try:
         input_df = st.session_state.get("source_df")
@@ -555,7 +557,58 @@ if "result_rows" in st.session_state:
         with st.expander("API取得抑止項目の一覧"):
             st.write(covered_fields)
 
+    st.subheader("JP-NET 日本語置換 (必要に応じて実施)")
+    jp_priority = st.radio(
+        "出願人/権利者の優先順位",
+        list(jp_substitution.PRIORITY),
+        horizontal=True,
+        key="jp_priority",
+    )
+    st.caption(" → ".join(jp_substitution.PRIORITY[jp_priority]))
+    jp_csv = st.file_uploader("日本語データ（JP-NET CSV）", type=["csv"], key="jp_csv")
+    st.info(
+        "必要に応じてJP-NETから、以下の情報を含むCSV形式でダウンロードしてください。\n\n"
+        "**番号照合に必要な列**：WOは「国際公開番号」、JP公開公報は「公開／公表番号」（空欄時は「公報番号」）、"
+        "JP登録公報は「特許／実案登録番号」を使用します。対象の公報種別に対応する列を含めてください。\n\n"
+        "**置換用の列**：発明（考案）名称、出願人、出願人（審）、権利者（審）、発明（考案）者、要約、"
+        "独立請求項、請求の範囲、ステータス情報。必要な置換項目の列だけで構いません。"
+    )
+    if jp_csv is None:
+        st.session_state.pop("jp_sub", None)
+    elif st.button("置換実行", key="jp_run"):
+        try:
+            jp_index, jp_csv_fields = jp_substitution.build_index(
+                jp_substitution.read_csv(jp_csv.getvalue()),
+                jp_substitution.PRIORITY[jp_priority],
+            )
+            st.session_state["jp_sub"] = jp_substitution.substitute_rows(
+                rows, jp_index, jp_csv_fields, selected_fields
+            )
+        except Exception as e:
+            st.session_state.pop("jp_sub", None)
+            st.error(f"JP-NET置換に失敗しました: {e}")
+
+    jp_sub = st.session_state.get("jp_sub")
+    if jp_sub:
+        rows = jp_sub["rows"]
+        st.info(
+            f"置換列: {', '.join(jp_sub['replaced']) or 'なし'}"
+            + (f"　／　対象外（CSVに列なし）: {', '.join(jp_sub['skipped'])}" if jp_sub["skipped"] else "")
+        )
+        c1, c2, c3 = st.columns(3)
+        c1.metric("JP/WO 件数", jp_sub["target"])
+        c2.metric("置換", len(jp_sub["changes"]))
+        c3.metric("未一致", len(jp_sub["unmatched"]))
+        if jp_sub["changes"]:
+            with st.expander("置換結果"):
+                st.dataframe(pd.DataFrame(jp_sub["changes"]), hide_index=True, width="stretch")
+        if jp_sub["unmatched"]:
+            with st.expander("未一致"):
+                st.dataframe(pd.DataFrame(jp_sub["unmatched"]), hide_index=True, width="stretch")
+
     dated_base_name = f"{time.strftime('%Y%m%d')}_特許データファイル"
+    if jp_sub:
+        dated_base_name += "_JP"
 
     df_out = pd.DataFrame(rows)
     for col in selected_fields:
