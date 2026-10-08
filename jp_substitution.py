@@ -91,6 +91,12 @@ def to_jpnet_number(value):
         return None
     num, kind = m.group(1), m.group(2)
     kind = JPNET_KIND_MAP.get(kind, kind)
+    if kind == "A" and re.fullmatch(r"\d{7,8}", num) and int(num[:-6]) > 0:
+        # Pre-2000 format: yy + 6-digit serial (Heisei yy<=12, Showa otherwise); serial 5xxxxx = 公表
+        yy, serial = int(num[:-6]), num[-6:]
+        if serial[0] == "5":
+            kind = "T"
+        return f"{kind:<2} {'H' if yy <= 12 else 'S'}{yy:02d}-{serial}"
     if kind == "A" and re.fullmatch(r"\d{10}", num) and num[4] == "5":
         kind = "T"
     if num.startswith("0"):

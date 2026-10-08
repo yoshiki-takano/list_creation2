@@ -564,7 +564,7 @@ if "result_rows" in st.session_state:
         st.download_button(
             label="⬇️ JP/WO番号をダウンロード（JP-NET形式）",
             data=jpnet_bytes,
-            file_name=f"{time.strftime('%Y%m%d')}_JP_WO番号.txt",
+            file_name=f"{time.strftime('%Y%m%d')}_JP_WO番号.DNO",
             mime="text/plain",
             disabled=jpnet_count == 0,
             key="jpnet_numbers_dl",
