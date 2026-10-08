@@ -50,6 +50,8 @@ def test_build_jpnet_number_text():
     data, count = build_jpnet_number_text(rows)
     assert count == 2
     assert data.decode("utf-8-sig") == "A  2020-123456\nWO2021012345A1\n"
+    dps, _ = build_jpnet_number_text(rows, convert=False)
+    assert dps.decode("utf-8-sig") == "JP2020123456A\nWO2021012345A1\n"
     assert build_jpnet_number_text([{"公報番号": "US1B2"}]) == (b"\xef\xbb\xbf", 0)
 
 

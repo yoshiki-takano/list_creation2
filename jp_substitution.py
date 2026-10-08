@@ -106,14 +106,14 @@ def to_jpnet_number(value):
     return f"{kind:<2} {num}"
 
 
-def build_jpnet_number_text(rows: list[dict]) -> tuple[bytes, int]:
-    """出力行の JP/WO 公報番号を JP-NET 形式の1行1番号テキストにする。"""
+def build_jpnet_number_text(rows: list[dict], convert: bool = True) -> tuple[bytes, int]:
+    """出力行の JP/WO 公報番号を1行1番号テキストにする。convert=False なら DPS 形式のまま。"""
     numbers = []
     for row in rows:
         for pub in str(row.get("公報番号", "")).split("|"):
             n = to_jpnet_number(pub)
             if n:
-                numbers.append(n)
+                numbers.append(n if convert else pub.strip())
     numbers = list(dict.fromkeys(numbers))
     text = "\n".join(numbers) + ("\n" if numbers else "")
     return text.encode("utf-8-sig"), len(numbers)

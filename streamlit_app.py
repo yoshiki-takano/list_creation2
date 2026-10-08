@@ -561,13 +561,25 @@ if "result_rows" in st.session_state:
         jpnet_bytes, jpnet_count = jp_substitution.build_jpnet_number_text(
             st.session_state["result_rows"]
         )
-        st.download_button(
+        dps_bytes, _ = jp_substitution.build_jpnet_number_text(
+            st.session_state["result_rows"], convert=False
+        )
+        dl1, dl2 = st.columns(2)
+        dl1.download_button(
             label="⬇️ JP/WO番号をダウンロード（JP-NET形式）",
             data=jpnet_bytes,
             file_name=f"{time.strftime('%Y%m%d')}_JP_WO番号.DNO",
             mime="text/plain",
             disabled=jpnet_count == 0,
             key="jpnet_numbers_dl",
+        )
+        dl2.download_button(
+            label="⬇️ JP/WO番号をダウンロード（DPS形式）",
+            data=dps_bytes,
+            file_name=f"{time.strftime('%Y%m%d')}_JP_WO番号_DPS.txt",
+            mime="text/plain",
+            disabled=jpnet_count == 0,
+            key="dps_numbers_dl",
         )
         st.caption(f"JP/WO 番号 {jpnet_count} 件（WOは言語を判定せず全件出力）")
         jp_priority = st.radio(
