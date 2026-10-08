@@ -572,6 +572,7 @@ if "result_rows" in st.session_state:
             mime="text/plain",
             disabled=jpnet_count == 0,
             key="jpnet_numbers_dl",
+            width="stretch",
         )
         dl2.download_button(
             label="⬇️ JP/WO番号をダウンロード（DPS形式）",
@@ -580,6 +581,7 @@ if "result_rows" in st.session_state:
             mime="text/plain",
             disabled=jpnet_count == 0,
             key="dps_numbers_dl",
+            width="stretch",
         )
         st.caption(f"JP/WO 番号 {jpnet_count} 件（WOは言語を判定せず全件出力）")
         jp_priority = st.radio(
