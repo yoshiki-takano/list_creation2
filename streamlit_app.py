@@ -558,6 +558,18 @@ if "result_rows" in st.session_state:
             st.write(covered_fields)
 
     with st.expander("JP-NET 日本語置換 (オプション)"):
+        jpnet_bytes, jpnet_count = jp_substitution.build_jpnet_number_text(
+            st.session_state["result_rows"]
+        )
+        st.download_button(
+            label="⬇️ JP/WO番号をダウンロード（JP-NET形式）",
+            data=jpnet_bytes,
+            file_name=f"{time.strftime('%Y%m%d')}_JP_WO番号.txt",
+            mime="text/plain",
+            disabled=jpnet_count == 0,
+            key="jpnet_numbers_dl",
+        )
+        st.caption(f"JP/WO 番号 {jpnet_count} 件（WOは言語を判定せず全件出力）")
         jp_priority = st.radio(
             "出願人/権利者の優先順位",
             list(jp_substitution.PRIORITY),

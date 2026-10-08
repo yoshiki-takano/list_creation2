@@ -74,6 +74,45 @@ def parse_pubno(value):
     return "pub", digits
 
 
+# Rules ported from number-converter (di_to_jpnet_pub)
+JPNET_KIND_MAP = {"B*": "B", "U*": "U", "B2": "B9", "B1": "B9"}
+JP_DI_RE = re.compile(r"^JP([A-Z0-9]+?)([A-Z](?:[0-9]|\*)?)$")
+
+
+def to_jpnet_number(value):
+    """DI公報番号を JP-NET 番号形式に変換する。JP/WO 以外は None。"""
+    if value is None:
+        return None
+    s = re.sub(r"[\s\-/]", "", nfkc(value)).upper()
+    if s.startswith("WO"):
+        return s if len(s) > 2 else None
+    m = JP_DI_RE.match(s)
+    if not m:
+        return None
+    num, kind = m.group(1), m.group(2)
+    kind = JPNET_KIND_MAP.get(kind, kind)
+    if kind == "A" and re.fullmatch(r"\d{10}", num) and num[4] == "5":
+        kind = "T"
+    if num.startswith("0"):
+        num = num.lstrip("0") or "0"
+    if re.fullmatch(r"\d{10}", num):
+        num = f"{num[:4]}-{num[4:]}"
+    return f"{kind:<2} {num}"
+
+
+def build_jpnet_number_text(rows: list[dict]) -> tuple[bytes, int]:
+    """出力行の JP/WO 公報番号を JP-NET 形式の1行1番号テキストにする。"""
+    numbers = []
+    for row in rows:
+        for pub in str(row.get("公報番号", "")).split("|"):
+            n = to_jpnet_number(pub)
+            if n:
+                numbers.append(n)
+    numbers = list(dict.fromkeys(numbers))
+    text = "\n".join(numbers) + ("\n" if numbers else "")
+    return text.encode("utf-8-sig"), len(numbers)
+
+
 def first_claim(text: str) -> str:
     marks = list(CLAIM_MARK_RE.finditer(text))
     if not marks:

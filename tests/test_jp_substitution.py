@@ -5,12 +5,47 @@ import pytest
 from jp_substitution import (
     PRIORITY,
     build_index,
+    build_jpnet_number_text,
     first_claim,
     parse_pubno,
     read_csv,
     substitute_rows,
+    to_jpnet_number,
     to_status,
 )
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        ("JP2020123456A", "A  2020-123456"),
+        ("JP2020512345A", "T  2020-512345"),
+        ("JP6543210B2", "B9 6543210"),
+        ("JP06543210B2", "B9 6543210"),
+        ("JP3212345U", "U  3212345"),
+        ("jp 2020-123456 a", "A  2020-123456"),
+        ("WO2021012345A1", "WO2021012345A1"),
+        ("WO2021/012345", "WO2021012345"),
+        ("US1234567B2", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_to_jpnet_number(value, expected):
+    assert to_jpnet_number(value) == expected
+
+
+def test_build_jpnet_number_text():
+    rows = [
+        {"公報番号": "JP2020123456A"},
+        {"公報番号": "US1234567B2"},
+        {"公報番号": "WO2021012345A1"},
+        {"公報番号": "JP2020123456A"},
+    ]
+    data, count = build_jpnet_number_text(rows)
+    assert count == 2
+    assert data.decode("utf-8-sig") == "A  2020-123456\nWO2021012345A1\n"
+    assert build_jpnet_number_text([{"公報番号": "US1B2"}]) == (b"\xef\xbb\xbf", 0)
 
 
 @pytest.mark.parametrize(
