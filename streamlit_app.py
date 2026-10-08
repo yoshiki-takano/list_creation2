@@ -557,54 +557,54 @@ if "result_rows" in st.session_state:
         with st.expander("API取得抑止項目の一覧"):
             st.write(covered_fields)
 
-    st.subheader("JP-NET 日本語置換 (オプション)")
-    jp_priority = st.radio(
-        "出願人/権利者の優先順位",
-        list(jp_substitution.PRIORITY),
-        horizontal=True,
-        key="jp_priority",
-    )
-    st.caption(" → ".join(jp_substitution.PRIORITY[jp_priority]))
-    jp_csv = st.file_uploader("日本語データ（JP-NET CSV）", type=["csv"], key="jp_csv")
-    st.info(
-        "必要に応じてJP-NETから、以下の情報を含むCSV形式でダウンロードしてください。（作成モード:タイプ3、番号形式:英数、コード:コード）\n\n"
-        "**番号照合に必要な列**：「公報種別」と「公報番号」（必須）。公開・登録・公告など公報ごとに照合します。"
-        "WOは「国際公開番号」でも照合します。\n\n"
-        "**置換用の列**：発明（考案）名称、出願人、出願人（審）、権利者（審）、発明（考案）者、要約、"
-        "独立請求項、請求の範囲、ステータス情報。必要な置換項目の列だけで構いません。"
-    )
-    if jp_csv is None:
-        st.session_state.pop("jp_sub", None)
-    elif st.button("置換実行", key="jp_run"):
-        try:
-            jp_index, jp_csv_fields = jp_substitution.build_index(
-                jp_substitution.read_csv(jp_csv.getvalue()),
-                jp_substitution.PRIORITY[jp_priority],
-            )
-            st.session_state["jp_sub"] = jp_substitution.substitute_rows(
-                rows, jp_index, jp_csv_fields, selected_fields
-            )
-        except Exception as e:
-            st.session_state.pop("jp_sub", None)
-            st.error(f"JP-NET置換に失敗しました: {e}")
-
-    jp_sub = st.session_state.get("jp_sub")
-    if jp_sub:
-        rows = jp_sub["rows"]
-        st.info(
-            f"置換列: {', '.join(jp_sub['replaced']) or 'なし'}"
-            + (f"　／　対象外（CSVに列なし）: {', '.join(jp_sub['skipped'])}" if jp_sub["skipped"] else "")
+    with st.expander("JP-NET 日本語置換 (オプション)"):
+        jp_priority = st.radio(
+            "出願人/権利者の優先順位",
+            list(jp_substitution.PRIORITY),
+            horizontal=True,
+            key="jp_priority",
         )
-        c1, c2, c3 = st.columns(3)
-        c1.metric("JP/WO 件数", jp_sub["target"])
-        c2.metric("置換", len(jp_sub["changes"]))
-        c3.metric("未一致", len(jp_sub["unmatched"]))
-        if jp_sub["changes"]:
-            with st.expander("置換結果"):
-                st.dataframe(pd.DataFrame(jp_sub["changes"]), hide_index=True, width="stretch")
-        if jp_sub["unmatched"]:
-            with st.expander("未一致"):
-                st.dataframe(pd.DataFrame(jp_sub["unmatched"]), hide_index=True, width="stretch")
+        st.caption(" → ".join(jp_substitution.PRIORITY[jp_priority]))
+        jp_csv = st.file_uploader("日本語データ（JP-NET CSV）", type=["csv"], key="jp_csv")
+        st.info(
+            "必要に応じてJP-NETから、以下の情報を含むCSV形式でダウンロードしてください。（作成モード:タイプ3、番号形式:英数、コード:コード）\n\n"
+            "**番号照合に必要な列**：「公報種別」と「公報番号」（必須）。公開・登録・公告など公報ごとに照合します。"
+            "WOは「国際公開番号」でも照合します。\n\n"
+            "**置換用の列**：発明（考案）名称、出願人、出願人（審）、権利者（審）、発明（考案）者、要約、"
+            "独立請求項、請求の範囲、ステータス情報。必要な置換項目の列だけで構いません。"
+        )
+        if jp_csv is None:
+            st.session_state.pop("jp_sub", None)
+        elif st.button("置換実行", key="jp_run"):
+            try:
+                jp_index, jp_csv_fields = jp_substitution.build_index(
+                    jp_substitution.read_csv(jp_csv.getvalue()),
+                    jp_substitution.PRIORITY[jp_priority],
+                )
+                st.session_state["jp_sub"] = jp_substitution.substitute_rows(
+                    rows, jp_index, jp_csv_fields, selected_fields
+                )
+            except Exception as e:
+                st.session_state.pop("jp_sub", None)
+                st.error(f"JP-NET置換に失敗しました: {e}")
+
+        jp_sub = st.session_state.get("jp_sub")
+        if jp_sub:
+            rows = jp_sub["rows"]
+            st.info(
+                f"置換列: {', '.join(jp_sub['replaced']) or 'なし'}"
+                + (f"　／　対象外（CSVに列なし）: {', '.join(jp_sub['skipped'])}" if jp_sub["skipped"] else "")
+            )
+            c1, c2, c3 = st.columns(3)
+            c1.metric("JP/WO 件数", jp_sub["target"])
+            c2.metric("置換", len(jp_sub["changes"]))
+            c3.metric("未一致", len(jp_sub["unmatched"]))
+            if jp_sub["changes"]:
+                with st.expander("置換結果"):
+                    st.dataframe(pd.DataFrame(jp_sub["changes"]), hide_index=True, width="stretch")
+            if jp_sub["unmatched"]:
+                with st.expander("未一致"):
+                    st.dataframe(pd.DataFrame(jp_sub["unmatched"]), hide_index=True, width="stretch")
 
     dated_base_name = f"{time.strftime('%Y%m%d')}_特許データファイル"
     if jp_sub:
