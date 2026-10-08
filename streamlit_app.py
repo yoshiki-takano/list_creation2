@@ -557,7 +557,7 @@ if "result_rows" in st.session_state:
         with st.expander("API取得抑止項目の一覧"):
             st.write(covered_fields)
 
-    st.subheader("JP-NET 日本語置換 (必要に応じて実施)")
+    st.subheader("JP-NET 日本語置換 (オプション)")
     jp_priority = st.radio(
         "出願人/権利者の優先順位",
         list(jp_substitution.PRIORITY),
