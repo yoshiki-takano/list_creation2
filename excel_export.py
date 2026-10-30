@@ -10,6 +10,8 @@ import zipfile
 import pandas as pd
 import xlsxwriter
 
+from patent_links import LINK_DISPLAY_TEXT
+
 ASSET_DIR = os.path.dirname(os.path.abspath(__file__))
 LOGO_FILE_NAME = "Clarivate-Logo-RGB_Horizontal-composition_Color7.png"
 PDF_ICON_FILE_NAME = "pdf_icon.png"
@@ -180,6 +182,9 @@ def build_xlsx_bytes(
     cols = list(df_out.columns)
     pdf_col_idx = cols.index("PDFリンク") if "PDFリンク" in cols else None
     pub_col_idx = cols.index("公報番号") if "公報番号" in cols else None
+    link_col_labels = {
+        ci: LINK_DISPLAY_TEXT[cname] for ci, cname in enumerate(cols) if cname in LINK_DISPLAY_TEXT
+    }
     for ci, cname in enumerate(cols):
         worksheet.set_column(ci, ci, col_widths.get(str(cname), 10))
 
@@ -215,6 +220,16 @@ def build_xlsx_bytes(
                     worksheet.write_url(ri, ci, pub_url, fmt_pub_link, val)
                 else:
                     worksheet.write_string(ri, ci, val, fmt_body)
+                continue
+
+            if ci in link_col_labels:
+                url = val.strip()
+                if url.startswith("https://") and '"' not in url:
+                    label = link_col_labels[ci]
+                    # HYPERLINK formulas avoid Excel's 65,530 hyperlinks-per-sheet limit.
+                    worksheet.write_formula(ri, ci, f'=HYPERLINK("{url}","{label}")', fmt_pub_link, label)
+                else:
+                    worksheet.write_string(ri, ci, "", fmt_body)
                 continue
 
             if pdf_col_idx is not None and ci == pdf_col_idx:

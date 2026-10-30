@@ -20,6 +20,7 @@ from streamlit import column_config
 import extract_pub_links_from_excel
 import jp_substitution
 import patent_core
+import patent_links
 from constants import (
     COLUMN_WIDTHS,
     DEFAULT_FAMILY_COUNTRIES,
@@ -27,6 +28,7 @@ from constants import (
     FAMILY_COUNTRY_OPTIONS,
     FIELD_ORDER_DISPLAY,
     INPUT_FIELD_CANDIDATES,
+    LINK_FIELDS,
     OPTIONAL_CHECKBOX_LABELS,
     OPTIONAL_FIELD_DEFAULTS,
     REQUIRED_FIELDS_DISPLAY,
@@ -466,14 +468,15 @@ if run_btn and pub_numbers and api_key_input:
     try:
         input_df = st.session_state.get("source_df")
         input_pub_col = st.session_state.get("target_col")
+        data_fields = [f for f in selected_fields if f not in LINK_FIELDS]
         input_record_map: dict[str, dict] = {}
         resolved_input_cols: dict[str, str] = {}
         if isinstance(input_df, pd.DataFrame) and input_pub_col in input_df.columns:
             input_record_map = build_input_record_map(input_df, input_pub_col)
-            resolved_input_cols = resolve_input_columns(input_df, selected_fields)
+            resolved_input_cols = resolve_input_columns(input_df, data_fields)
 
         api_target_fields, input_covered_fields = compute_api_target_fields(
-            selected_fields=selected_fields,
+            selected_fields=data_fields,
             resolved_input_cols=resolved_input_cols,
             use_input_priority=use_input_priority,
         )
@@ -503,7 +506,7 @@ if run_btn and pub_numbers and api_key_input:
                 rows=rows,
                 input_record_map=input_record_map,
                 resolved_input_cols=resolved_input_cols,
-                target_fields=selected_fields,
+                target_fields=data_fields,
                 use_input_priority=use_input_priority,
             )
 
@@ -637,6 +640,10 @@ if "result_rows" in st.session_state:
         dated_base_name += "_JP"
 
     df_out = pd.DataFrame(rows)
+    pub_series = df_out["公報番号"] if "公報番号" in df_out.columns else pd.Series("", index=df_out.index)
+    for col in selected_fields:
+        if col in LINK_FIELDS:
+            df_out[col] = pub_series.map(lambda v, f=col: patent_links.build_link(f, v))
     for col in selected_fields:
         if col not in df_out.columns:
             df_out[col] = ""
@@ -659,7 +666,14 @@ if "result_rows" in st.session_state:
     # column_config で全列を統一幅に設定
     col_config_dict = {}
     for col_name in preview_cols:
-        col_config_dict[col_name] = column_config.Column(width="small")
+        if col_name in LINK_FIELDS:
+            col_config_dict[col_name] = column_config.LinkColumn(
+                col_name,
+                width="small",
+                display_text=patent_links.LINK_DISPLAY_TEXT[col_name],
+            )
+        else:
+            col_config_dict[col_name] = column_config.Column(width="small")
 
     st.dataframe(df_out[preview_cols], column_config=col_config_dict, width='stretch', height=420)
 

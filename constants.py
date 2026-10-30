@@ -71,6 +71,8 @@ FIELD_ORDER_DISPLAY = [
     "国コード",
     "ファミリ番号",
     "PDFリンク",
+    "Espacenetリンク",
+    "J-PlatPatリンク",
     "公報番号",
     "分類コード",
     "ランク",
@@ -124,7 +126,12 @@ OPTIONAL_FIELD_DEFAULTS = {
     "請求項1": False,
     "独立請求項": False,
     "全請求項": False,
+    "Espacenetリンク": False,
+    "J-PlatPatリンク": False,
 }
+
+# 公報番号から生成するリンク列（API・入力ファイルを使わない）
+LINK_FIELDS = {"Espacenetリンク", "J-PlatPatリンク"}
 
 DISABLED_OPTIONAL_FIELDS: set[str] = set()
 
@@ -155,6 +162,8 @@ UNMARKED_FIELDS = {
     "その他ファミリ",
     "請求項1",
     "独立請求項",
+    "Espacenetリンク",
+    "J-PlatPatリンク",
 }
 
 INPUT_ONLY_FIELDS = {"分類コード", "ランク", "その他", "OTHER", "PDFリンク", "MEMO1", "MEMO2"}
@@ -211,6 +220,7 @@ COLUMN_WIDTHS = {
     "五庁有効ファミリ": 30, "五庁失効ファミリ": 30, "その他ファミリ": 30,
     "DWPIファミリ": 30, "発明者": 20,
     "PDFリンク": 5,
+    "Espacenetリンク": 16, "J-PlatPatリンク": 16,
     "タイトル": 36, "DWPIタイトル": 36, "抄録": 36,
     "DWPI抄録（新規性）": 36, "DWPI抄録（優位性）": 36, "DWPI抄録（用途）": 36,
     "請求項1": 36, "独立請求項": 36, "全請求項": 36,

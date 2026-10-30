@@ -39,6 +39,15 @@ def test_excel_formula_like_text_stays_string():
     assert cell.value == "=1+1"
 
 
+def test_excel_link_columns_are_hyperlink_formulas():
+    url = "https://worldwide.espacenet.com/patent/search?q=pn%3DJP2020123456A"
+    ws = _list_sheet(pd.DataFrame({"Espacenetリンク": [url, ""], "J-PlatPatリンク": ["", 'https://x"y']}))
+    assert ws["A2"].value == f'=HYPERLINK("{url}","Espacenet で開く")'
+    assert ws["A3"].value in (None, "")
+    assert ws["B2"].value in (None, "")
+    assert ws["B3"].value in (None, "")
+
+
 def test_norm_number_keeps_range():
     assert patent_core._norm_number("0017-0018") == "17-18"
     assert patent_core._norm_number("CLM-00015") == "15"
