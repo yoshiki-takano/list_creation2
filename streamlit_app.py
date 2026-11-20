@@ -25,7 +25,6 @@ from constants import (
     COLUMN_WIDTHS,
     DEFAULT_FAMILY_COUNTRIES,
     DISABLED_OPTIONAL_FIELDS,
-    FAMILY_COUNTRY_OPTIONS,
     FIELD_ORDER_DISPLAY,
     INPUT_FIELD_CANDIDATES,
     LINK_FIELDS,
@@ -33,6 +32,7 @@ from constants import (
     OPTIONAL_FIELD_DEFAULTS,
     REQUIRED_FIELDS_DISPLAY,
     build_family_output_labels,
+    family_country_options_for_publication_numbers,
     normalize_family_countries,
     to_output_field,
     ui_label_with_marker,
@@ -154,6 +154,7 @@ def _load_input(file_bytes: bytes, file_name: str) -> dict:
         "target_col": None,
         "judgment_col": None,
         "pub_numbers": [],
+        "all_pub_numbers": [],
         "invalid_samples": [],
         "pub_link_map": {},
         "pdf_link_map": {},
@@ -197,6 +198,8 @@ def _load_input(file_bytes: bytes, file_name: str) -> dict:
 
         source_df = df_in
         result["total_count"] = len(source_df)
+        all_pub_numbers, _ = extract_publication_numbers(source_df[target_col])
+        result["all_pub_numbers"] = all_pub_numbers
         judgment_col = result["judgment_col"]
         if judgment_col is not None:
             judgment_mask = (
@@ -273,39 +276,7 @@ st.title("📄 納品リスト作成アプリ")
 
 
 # ================================================================
-# ① API キー入力
-# ================================================================
-st.sidebar.header("設定")
-# 環境変数のキーはブラウザへ送らず、サーバー側でのみフォールバックとして使う。
-_env_api_key = os.environ.get(API_KEY_ENV, "").strip()
-api_key_input = st.sidebar.text_input(
-    "API Key",
-    value="",
-    type="password",
-    placeholder="サーバー設定のキーを使用" if _env_api_key else "",
-    help=f"未入力の場合は、サーバーの環境変数 {API_KEY_ENV} を使用します。",
-).strip() or _env_api_key
-
-
-def _mask_secret(text: str, secret: str) -> str:
-    return text.replace(secret, "***") if secret else text
-
-selected_family_countries = st.sidebar.multiselect(
-    "有効/失効ファミリ対象国",
-    options=FAMILY_COUNTRY_OPTIONS,
-    default=DEFAULT_FAMILY_COUNTRIES,
-    help="デフォルトは五庁 (JP, US, EP, CN, KR)。選択した国で有効/失効ファミリを分類します。",
-)
-selected_family_countries = normalize_family_countries(selected_family_countries)
-if not selected_family_countries:
-    st.sidebar.warning("対象国が未選択のため、デフォルト五庁を使用します。")
-    selected_family_countries = DEFAULT_FAMILY_COUNTRIES.copy()
-
-family_output_labels = build_family_output_labels(selected_family_countries)
-
-
-# ================================================================
-# ② ファイルアップロード
+# ① ファイルアップロード
 # ================================================================
 st.header("1. ファイルを選択")
 uploaded = st.file_uploader(
@@ -313,9 +284,12 @@ uploaded = st.file_uploader(
     type=["xlsx", "xlsm", "csv"],
 )
 
+loaded = _load_input(uploaded.getvalue(), uploaded.name) if uploaded is not None else None
 pub_numbers: list[str] = []
 source_df = pd.DataFrame()
 target_col = None
+invalid_samples: list[str] = []
+input_pub_link_map: dict[str, str] = {}
 
 # アップロードが変わったら、前回ファイル由来の状態と結果を破棄する。
 _current_upload_id = uploaded.file_id if uploaded is not None else None
@@ -334,9 +308,56 @@ if st.session_state.get("_upload_id") != _current_upload_id:
         st.session_state.pop(_k, None)
     st.session_state["_upload_id"] = _current_upload_id
 
-if uploaded is not None:
-    loaded = _load_input(uploaded.getvalue(), uploaded.name)
+if loaded is not None and not loaded["load_error"] and loaded["target_col"] is not None:
+    source_df = loaded["df"]
+    target_col = loaded["target_col"]
+    pub_numbers = loaded["pub_numbers"]
+    invalid_samples = loaded["invalid_samples"]
+    input_pub_link_map = loaded["pub_link_map"]
 
+
+# ================================================================
+# ① API キー入力
+# ================================================================
+st.sidebar.header("設定")
+# 環境変数のキーはブラウザへ送らず、サーバー側でのみフォールバックとして使う。
+_env_api_key = os.environ.get(API_KEY_ENV, "").strip()
+api_key_input = st.sidebar.text_input(
+    "API Key",
+    value="",
+    type="password",
+    placeholder="サーバー設定のキーを使用" if _env_api_key else "",
+    help=f"未入力の場合は、サーバーの環境変数 {API_KEY_ENV} を使用します。",
+).strip() or _env_api_key
+
+
+def _mask_secret(text: str, secret: str) -> str:
+    return text.replace(secret, "***") if secret else text
+
+family_country_options = family_country_options_for_publication_numbers(
+    loaded["all_pub_numbers"] if loaded is not None else []
+)
+selected_family_countries = st.sidebar.multiselect(
+    "有効/失効ファミリ対象国",
+    options=family_country_options,
+    default=DEFAULT_FAMILY_COUNTRIES,
+    help=(
+        "デフォルトは五庁 (JP, US, EP, CN, KR)。選択した国で有効/失効ファミリを"
+        "分類します。入力ファイルに含まれる国コードも選択できます。"
+    ),
+)
+selected_family_countries = normalize_family_countries(selected_family_countries)
+if not selected_family_countries:
+    st.sidebar.warning("対象国が未選択のため、デフォルト五庁を使用します。")
+    selected_family_countries = DEFAULT_FAMILY_COUNTRIES.copy()
+
+family_output_labels = build_family_output_labels(selected_family_countries)
+
+
+# ================================================================
+# ② ファイル内容の確認
+# ================================================================
+if loaded is not None:
     if loaded["load_error"]:
         st.error(f"ファイルの読み込みに失敗しました: {loaded['load_error']}")
     elif loaded["target_col"] is None:
@@ -345,12 +366,6 @@ if uploaded is not None:
             f"見つかった列: {loaded['columns']}"
         )
     else:
-        source_df = loaded["df"]
-        target_col = loaded["target_col"]
-        pub_numbers = loaded["pub_numbers"]
-        invalid_samples = loaded["invalid_samples"]
-        input_pub_link_map = loaded["pub_link_map"]
-
         if loaded["judgment_col"] is not None:
             st.info(
                 f"列「{loaded['judgment_col']}」で relevant の行のみ抽出: "

@@ -236,6 +236,21 @@ def normalize_family_countries(countries: list[str]) -> list[str]:
     return list(OrderedDict.fromkeys(cleaned))
 
 
+def family_country_options_for_publication_numbers(
+    publication_numbers: list[str],
+) -> list[str]:
+    options = list(FAMILY_COUNTRY_OPTIONS)
+    seen = set(options)
+    for publication_number in publication_numbers:
+        normalized = str(publication_number).strip().upper()
+        if PUBNUM_RE.fullmatch(normalized):
+            country = normalized[:2]
+            if country not in seen:
+                options.append(country)
+                seen.add(country)
+    return options
+
+
 def build_family_output_labels(selected_countries: list[str]) -> dict[str, str]:
     """選択国が既定の五庁と異なる場合、ファミリ列名に国名ラベルを付ける。"""
     selected = normalize_family_countries(selected_countries)
